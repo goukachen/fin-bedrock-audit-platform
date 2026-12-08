@@ -38,5 +38,5 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_API_URL: ${{ vars.LLM_API_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions' }}
-          LLM_MODEL: ${{ vars.LLM_MODEL || 'qwen-plus' }}
+          LLM_MODEL: ${{ vars.LLM_MODEL || 'qwen4-max' }}
         run: python scripts/ai_pr_review.py
