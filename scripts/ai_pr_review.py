@@ -1,8 +1,9 @@
-"""GitHub Models を用いた Pull Request 自動レビュー投稿スクリプト。
+"""OpenAI 互換 LLM API を用いた Pull Request 自動レビュー投稿スクリプト。
 
-GitHub Actions 組み込みの GITHUB_TOKEN（permissions: models: read）を利用し、
-追加コストおよび長期静的シークレットなしで PR 差分を大規模言語モデルに監査させ、
-日本語の品質レビューレポートを PR コメントとして投稿・更新する。
+Alibaba Cloud DashScope（Qwen）、Google Gemini、Groq、OpenRouter 等の
+OpenAI 互換 Chat Completions エンドポイントへ PR 差分を送信し、
+金融コンプライアンス・FinOps 観点の日本語レビューレポートを
+PR コメントとして投稿・更新する。
 """
 
 from __future__ import annotations
@@ -16,8 +17,10 @@ from pathlib import Path
 from typing import Any
 
 GITHUB_API_BASE = "https://api.github.com"
-MODELS_API_URL = "https://models.github.ai/inference/chat/completions"
-DEFAULT_MODEL = "openai/gpt-4o-mini"
+DEFAULT_LLM_API_URL = (
+    "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+)
+DEFAULT_LLM_MODEL = "qwen-plus"
 COMMENT_MARKER = "<!-- ai-pr-review-marker -->"
 MAX_DIFF_CHARS = 24000
 IGNORED_FILENAMES = frozenset({"uv.lock", "package-lock.json", "poetry.lock"})
@@ -93,8 +96,18 @@ def _http_json(
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status_code = getattr(resp, "status", 200)
             raw = resp.read().decode("utf-8", errors="replace")
-            return json.loads(raw) if raw else {}
+            if not raw.strip():
+                return {}
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError as exc:
+                snippet = raw.strip()[:300]
+                raise RuntimeError(
+                    f"非 JSON レスポンスを受信しました "
+                    f"(HTTP {status_code}, {method} {url}): {snippet}"
+                ) from exc
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(
@@ -147,6 +160,7 @@ def build_diff_prompt(
     chunks: list[str] = [header]
     skipped: list[str] = []
     current_len = len(header)
+    limit_reached = False
 
     for item in files:
         filename = str(item.get("filename", ""))
@@ -162,13 +176,18 @@ def build_diff_prompt(
             skipped.append(f"{filename} ({status})")
             continue
 
+        if limit_reached:
+            skipped.append(f"{filename} (差分長上限により省略)")
+            continue
+
         section = f"\n--- File: {filename} ({status}) ---\n{patch}\n"
         if current_len + len(section) > max_chars:
             remaining = max_chars - current_len
             if remaining > 200:
                 chunks.append(section[:remaining] + "\n... [差分長上限により省略]\n")
             skipped.append(f"{filename} (上限超過により一部または全部省略)")
-            break
+            limit_reached = True
+            continue
 
         chunks.append(section)
         current_len += len(section)
@@ -180,8 +199,10 @@ def build_diff_prompt(
     return "".join(chunks), skipped
 
 
-def request_ai_review(prompt: str, model: str, token: str) -> str:
-    """GitHub Models API へレビュー生成を依頼し、本文テキストを返す。"""
+def request_ai_review(
+    prompt: str, api_url: str, model: str, api_key: str
+) -> str:
+    """OpenAI 互換 Chat Completions API へレビュー生成を依頼し、本文を返す。"""
     payload = {
         "model": model,
         "temperature": 0.2,
@@ -192,8 +213,8 @@ def request_ai_review(prompt: str, model: str, token: str) -> str:
         ],
     }
     response = _http_json(
-        MODELS_API_URL,
-        token=token,
+        api_url,
+        token=api_key,
         method="POST",
         payload=payload,
         extra_headers={"Accept": "application/json"},
@@ -201,10 +222,12 @@ def request_ai_review(prompt: str, model: str, token: str) -> str:
     )
     choices = response.get("choices") or []
     if not choices:
-        raise RuntimeError("GitHub Models API から有効な応答を取得できませんでした。")
-    content = choices[0].get("message", {}).get("content", "").strip()
+        raise RuntimeError(
+            "LLM API から有効な応答（choices）を取得できませんでした。"
+        )
+    content = str(choices[0].get("message", {}).get("content", "")).strip()
     if not content:
-        raise RuntimeError("GitHub Models API の応答本文が空です。")
+        raise RuntimeError("LLM API の応答本文が空です。")
     return content
 
 
@@ -257,14 +280,30 @@ def main() -> int:
     """環境変数から PR 情報を読み込み、AI レビューを実行してコメント投稿する。"""
     _configure_stdio()
 
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    github_token = os.environ.get("GITHUB_TOKEN", "").strip()
     repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
     pr_raw = os.environ.get("PR_NUMBER", "").strip()
-    model = os.environ.get("AI_REVIEW_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+    llm_api_key = os.environ.get("LLM_API_KEY", "").strip()
+    llm_api_url = (
+        os.environ.get("LLM_API_URL", DEFAULT_LLM_API_URL).strip()
+        or DEFAULT_LLM_API_URL
+    )
+    llm_model = (
+        os.environ.get("LLM_MODEL", DEFAULT_LLM_MODEL).strip()
+        or DEFAULT_LLM_MODEL
+    )
 
-    if not token or not repo or not pr_raw:
+    if not github_token or not repo or not pr_raw:
         print(
             "エラー: GITHUB_TOKEN / GITHUB_REPOSITORY / PR_NUMBER は必須です。",
+            file=sys.stderr,
+        )
+        return 2
+
+    if not llm_api_key:
+        print(
+            "エラー: リポジトリ Secrets に LLM_API_KEY が未設定のため "
+            "AI レビューを実行できません。",
             file=sys.stderr,
         )
         return 2
@@ -278,20 +317,25 @@ def main() -> int:
         )
         return 2
 
-    pr_meta, files = fetch_pr_context(repo, pr_number, token)
+    pr_meta, files = fetch_pr_context(repo, pr_number, github_token)
     if not files:
         print("変更ファイルが存在しないため AI レビューをスキップします。")
         return 0
 
     prompt, skipped = build_diff_prompt(pr_meta, files)
-    review_text = request_ai_review(prompt, model, token)
+    review_text = request_ai_review(
+        prompt=prompt,
+        api_url=llm_api_url,
+        model=llm_model,
+        api_key=llm_api_key,
+    )
     comment_body = format_comment_body(
         review_markdown=review_text,
-        model=model,
+        model=llm_model,
         file_count=len(files),
         skipped=skipped,
     )
-    result = upsert_pr_comment(repo, pr_number, comment_body, token)
+    result = upsert_pr_comment(repo, pr_number, comment_body, github_token)
     print(f"AI レビューコメント投稿完了: PR #{pr_number} ({result})")
     return 0
 
