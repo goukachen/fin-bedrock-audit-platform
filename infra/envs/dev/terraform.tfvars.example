@@ -1,0 +1,10 @@
+# dev 環境用パラメータ設定サンプル（実運用時は terraform.tfvars にコピーして使用）
+# 注意: 個人情報や実在のメールアドレスはリポジトリへコミットしないこと
+
+project_name             = "fin-bedrock-audit"
+environment              = "dev"
+aws_region               = "ap-northeast-1"
+enable_private_endpoints = false
+monthly_budget_limit_usd = "1.00"
+alert_email_addresses    = []
+force_destroy_buckets    = true
