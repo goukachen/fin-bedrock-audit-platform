@@ -20,7 +20,7 @@ GITHUB_API_BASE = "https://api.github.com"
 DEFAULT_LLM_API_URL = (
     "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
 )
-DEFAULT_LLM_MODEL = "qwen-plus"
+DEFAULT_LLM_MODEL = "qwen4-max"
 COMMENT_MARKER = "<!-- ai-pr-review-marker -->"
 MAX_DIFF_CHARS = 24000
 IGNORED_FILENAMES = frozenset({"uv.lock", "package-lock.json", "poetry.lock"})
