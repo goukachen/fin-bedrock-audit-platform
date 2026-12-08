@@ -77,7 +77,7 @@ fin-bedrock-audit-platform/
 - [x] **1B**：`infra/modules/monitoring`・`infra/envs/dev`（$1.00 予算アラート、ログ 3 日保持、`terraform validate`）
 
 ### Phase 2（Day 4-6）｜`feat/phase2-lambda-validator` `[ドラフト]`
-- [ ] **2A**：`uv` 依存構成・`scripts/generate_mock_data.py`（模擬 CSV 2種生成・サンプル確認）
+- [x] **2A**：`uv` 依存構成・`scripts/generate_mock_data.py`（模擬 CSV 2種生成・サンプル確認）
 - [ ] **2B**：`src/lambda_validator/`・`src/tests/`（形式・冪等性検証、`quarantine` 隔離、Parquet 変換、全 Mock `pytest`）
 
 ### Phase 3（Day 7-9）｜`feat/phase3-bedrock-athena` `[ドラフト]`
@@ -96,4 +96,4 @@ fin-bedrock-audit-platform/
 
 ## 6. Next Step
 
-Phase 1（`feat/phase1-aws-base`）の `main` マージ確認後、`feat/phase2-lambda-validator` ブランチを作成し、マイクロステップ **2A**（`uv` 依存構成・`scripts/generate_mock_data.py` の実装）へ進む。
+`feat/phase2-lambda-validator` ブランチにて、マイクロステップ **2B**（`src/lambda_validator/` の形式検証・冪等性チェック・`quarantine` 隔離・Parquet 変換、および `src/tests/` の完全オフライン Mock `pytest` 単体テストの実装）へ進む。

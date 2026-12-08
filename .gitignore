@@ -22,3 +22,6 @@ __pycache__/
 # Temporary logs / local scratch
 .tmp/
 *.log
+
+# Local generated mock data
+data/mock/
