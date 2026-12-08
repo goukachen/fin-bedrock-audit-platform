@@ -1,0 +1,42 @@
+name: AI PR Quality Review (OpenAI-Compatible LLM)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# 同一 PR への連続プッシュ時は古い実行をキャンセルし、CI 消費を最適化する
+concurrency:
+  group: ai-pr-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  ai-review:
+    name: 日本語 AI 品質レビューレポート生成
+    runs-on: ubuntu-latest
+    # ドラフト PR および外部フォークからの PR（シークレット保護のため）は除外する
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
+
+    steps:
+      - name: リポジトリをチェックアウト
+        uses: actions/checkout@v4
+
+      - name: Python 環境をセットアップ
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: "OpenAI 互換 LLM（既定: Qwen）による PR 差分レビューを実行"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_API_URL: ${{ vars.LLM_API_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions' }}
+          LLM_MODEL: ${{ vars.LLM_MODEL || 'qwen-plus' }}
+        run: python scripts/ai_pr_review.py
