@@ -1,0 +1,215 @@
+"""ローカル事前レビューゲートスクリプト。
+
+標準ライブラリのみで動作し、以下の5項目を順次検証する。
+1. ハードコードされた認証情報および12桁 AWS Account ID のスキャン
+2. FinOps 高コストAWSリソース（RDS / NAT Gateway / KMS CMK）の静的ブロック
+3. Terraform フォーマット検査（対象ファイルが存在する場合）
+4. Python 静的解析（ruff、対象ファイルが存在する場合）
+5. Python 単体テスト（pytest、テストファイルが存在する場合）
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
+SCAN_DIRS = ("infra", "src", "dbt_project", "scripts")
+EXCLUDED_DIRS = {".git", ".venv", "__pycache__", ".terraform", ".pytest_cache", ".ruff_cache"}
+
+AWS_ACCESS_KEY_RE = re.compile(r"AKIA[0-9A-Z]{16}")
+AWS_ACCOUNT_ID_RE = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
+FORBIDDEN_TF_RESOURCE_RE = re.compile(
+    r'resource\s+"(aws_db_instance|aws_nat_gateway|aws_kms_key)"'
+)
+
+
+def _configure_stdio() -> None:
+    """Windows 環境での文字化けを防ぐため標準出力を UTF-8 に設定する。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="replace")
+
+
+def _iter_files(base_dirs: tuple[str, ...], suffix: str | None = None) -> list[Path]:
+    """対象ディレクトリ配下のファイルを除外ディレクトリを除いて列挙する。"""
+    results: list[Path] = []
+    for rel_dir in base_dirs:
+        target = ROOT_DIR / rel_dir
+        if not target.exists():
+            continue
+        for path in sorted(target.rglob("*")):
+            if any(part in EXCLUDED_DIRS for part in path.parts):
+                continue
+            if not path.is_file():
+                continue
+            if suffix is not None and path.suffix != suffix:
+                continue
+            results.append(path)
+    return results
+
+
+def check_credentials_and_account_id() -> tuple[str, str]:
+    """ハードコードされた AWS 認証情報および12桁 Account ID を検出する。"""
+    findings: list[str] = []
+    files = _iter_files(SCAN_DIRS)
+    if not files:
+        return "SKIP", "スキャン対象ファイルが存在しません。"
+
+    for file_path in files:
+        try:
+            text = file_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError as exc:
+            findings.append(f"{file_path.relative_to(ROOT_DIR)}: 読み込みエラー ({exc})")
+            continue
+
+        rel_path = file_path.relative_to(ROOT_DIR).as_posix()
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if AWS_ACCESS_KEY_RE.search(line):
+                findings.append(f"{rel_path}:{lineno} AWS Access Key パターンを検出")
+            if AWS_ACCOUNT_ID_RE.search(line):
+                findings.append(f"{rel_path}:{lineno} 12桁数値（AWS Account ID 疑い）を検出")
+
+    if findings:
+        detail = "\n".join(f"  - {item}" for item in findings)
+        return "FAIL", f"機密情報・アカウントID疑いを検出:\n{detail}"
+    return "PASS", f"{len(files)} ファイルを検査し、機密情報のハードコードなし。"
+
+
+def check_finops_forbidden_resources() -> tuple[str, str]:
+    """FinOps 禁止対象の高コスト Terraform リソース定義を静的ブロックする。"""
+    tf_files = _iter_files(("infra",), suffix=".tf")
+    if not tf_files:
+        return "SKIP", "infra/ 配下に .tf ファイルが存在しません。"
+
+    findings: list[str] = []
+    for tf_path in tf_files:
+        text = tf_path.read_text(encoding="utf-8", errors="ignore")
+        rel_path = tf_path.relative_to(ROOT_DIR).as_posix()
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            match = FORBIDDEN_TF_RESOURCE_RE.search(line)
+            if match:
+                resource_type = match.group(1)
+                findings.append(f"{rel_path}:{lineno} 禁止リソース '{resource_type}' を検出")
+
+    if findings:
+        detail = "\n".join(f"  - {item}" for item in findings)
+        return "FAIL", f"FinOps 禁止リソースを検出:\n{detail}"
+    return "PASS", f"{len(tf_files)} 個の .tf ファイルを検査し、禁止リソースなし。"
+
+
+def _run_subprocess(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    """外部コマンドをリポジトリルートで実行する。"""
+    return subprocess.run(
+        cmd,
+        cwd=ROOT_DIR,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+
+def check_terraform_fmt() -> tuple[str, str]:
+    """Terraform コードのフォーマット準拠を確認する。"""
+    tf_files = _iter_files(("infra",), suffix=".tf")
+    if not tf_files:
+        return "SKIP", "infra/ 配下に .tf ファイルが存在しません。"
+
+    try:
+        proc = _run_subprocess(["terraform", "fmt", "-check", "-recursive", "infra/"])
+    except FileNotFoundError:
+        return "FAIL", "terraform コマンドが見つかりません。"
+
+    if proc.returncode != 0:
+        output = (proc.stdout + "\n" + proc.stderr).strip()
+        return "FAIL", f"terraform fmt チェック失敗:\n{output}"
+    return "PASS", "terraform fmt チェック通過。"
+
+
+def check_python_lint() -> tuple[str, str]:
+    """src/ または scripts/ 配下の Python ファイルに対して ruff を実行する。"""
+    py_files = _iter_files(("src", "scripts"), suffix=".py")
+    if not py_files:
+        return "SKIP", "src/ および scripts/ 配下に .py ファイルが存在しません。"
+
+    target_paths = [p.relative_to(ROOT_DIR).as_posix() for p in py_files]
+    has_pyproject = (ROOT_DIR / "pyproject.toml").exists()
+    cmd = (
+        ["uv", "run", "ruff", "check", "--output-format=concise", *target_paths]
+        if has_pyproject
+        else ["uvx", "ruff", "check", "--output-format=concise", *target_paths]
+    )
+    try:
+        proc = _run_subprocess(cmd)
+    except FileNotFoundError:
+        tool_name = cmd[0]
+        return "FAIL", f"{tool_name} コマンドが見つかりません。"
+
+    if proc.returncode != 0:
+        output = (proc.stdout + "\n" + proc.stderr).strip()
+        return "FAIL", f"ruff チェック失敗:\n{output}"
+    return "PASS", f"{len(py_files)} 個の Python ファイルが ruff チェックを通過。"
+
+
+def check_python_tests() -> tuple[str, str]:
+    """src/tests/ 配下にテストファイルが存在する場合のみ pytest を実行する。"""
+    tests_dir = ROOT_DIR / "src" / "tests"
+    if not tests_dir.exists():
+        return "SKIP", "src/tests/ ディレクトリが存在しません。"
+
+    test_files = [
+        p
+        for p in sorted(tests_dir.rglob("*.py"))
+        if not any(part in EXCLUDED_DIRS for part in p.parts)
+        and (p.name.startswith("test_") or p.name.endswith("_test.py"))
+    ]
+    if not test_files:
+        return "SKIP", "src/tests/ 配下にテストファイルが存在しません。"
+
+    cmd = ["uv", "run", "pytest", "-q", "--tb=short"]
+    try:
+        proc = _run_subprocess(cmd)
+    except FileNotFoundError:
+        return "FAIL", "uv コマンドが見つかりません。"
+
+    if proc.returncode != 0:
+        output = (proc.stdout + "\n" + proc.stderr).strip()
+        return "FAIL", f"pytest 失敗:\n{output}"
+    summary = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "pytest 通過。"
+    return "PASS", summary
+
+
+def main() -> int:
+    """全ゲートチェックを実行し、サマリーと終了コードを返す。"""
+    _configure_stdio()
+
+    checks = [
+        ("1. 認証情報・Account ID スキャン", check_credentials_and_account_id),
+        ("2. FinOps 高コストリソース静的ブロック", check_finops_forbidden_resources),
+        ("3. Terraform フォーマット検査", check_terraform_fmt),
+        ("4. Python 静的解析 (ruff)", check_python_lint),
+        ("5. Python 単体テスト (pytest)", check_python_tests),
+    ]
+
+    has_failure = False
+    print("=== Pre-Review Gate Check Summary ===")
+    for label, func in checks:
+        status, message = func()
+        print(f"[{status}] {label}: {message}")
+        if status == "FAIL":
+            has_failure = True
+
+    overall = "FAIL" if has_failure else "PASS"
+    exit_code = 1 if has_failure else 0
+    print(f"=== Overall: {overall} (exit_code={exit_code}) ===")
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
