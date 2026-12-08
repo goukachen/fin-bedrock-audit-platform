@@ -31,14 +31,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: OpenAI 互換 LLM（既定: Qwen）による PR 差分レビューを実行
+      - name: "OpenAI 互換 LLM（既定: Qwen）による PR 差分レビューを実行"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          LLM_API_URL: >-
-            ${{ vars.LLM_API_URL ||
-            'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions' }}
+          LLM_API_URL: ${{ vars.LLM_API_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions' }}
           LLM_MODEL: ${{ vars.LLM_MODEL || 'qwen-plus' }}
         run: python scripts/ai_pr_review.py
