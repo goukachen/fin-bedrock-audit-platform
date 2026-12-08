@@ -72,8 +72,8 @@ fin-bedrock-audit-platform/
 - **ブランチ・コミット規約**：`1 Phase = 1 feat/* ブランチ`、`1 マイクロステップ = 1 ローカルコミット`（Conventional Commits）。
 - **ステータス凡例**：`[検証済み]` / `[実装済み・未検証]` / `[ドラフト]`
 
-### Phase 1（Day 1-3）｜`feat/phase1-aws-base` `[ドラフト]`
-- [ ] **1A**：`infra/modules/network`・`storage`（VPC、無料 S3 Gateway Endpoint、`enable_private_endpoints` 切替変数、SSE-S3 3層バケット）
+### Phase 1（Day 1-3）｜`feat/phase1-aws-base` `[実装済み・未検証]`
+- [x] **1A**：`infra/modules/network`・`storage`（VPC、無料 S3 Gateway Endpoint、`enable_private_endpoints` 切替変数、SSE-S3 3層バケット）
 - [ ] **1B**：`infra/modules/monitoring`・`infra/envs/dev`（$1.00 予算アラート、ログ 3 日保持、`terraform validate`）
 
 ### Phase 2（Day 4-6）｜`feat/phase2-lambda-validator` `[ドラフト]`
@@ -96,4 +96,4 @@ fin-bedrock-audit-platform/
 
 ## 6. Next Step
 
-`main` ブランチから `feat/phase1-aws-base` を作成し、マイクロステップ **1A**（`infra/modules/network` および `infra/modules/storage` の実装）から着手する。
+`feat/phase1-aws-base` ブランチ上で、マイクロステップ **1B**（`infra/modules/monitoring` および `infra/envs/dev` の実装・`terraform validate` 実行）へ進む。
