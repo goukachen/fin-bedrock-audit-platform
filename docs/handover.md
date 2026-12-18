@@ -80,8 +80,8 @@ fin-bedrock-audit-platform/
 - [x] **2A**：`uv` 依存構成・`scripts/generate_mock_data.py`（模擬 CSV 2種生成・サンプル確認）
 - [x] **2B**：`src/lambda_validator/`・`src/tests/`（形式・冪等性検証、`quarantine` 隔離、Parquet 変換、全 Mock `pytest`）
 
-### Phase 3（Day 7-9）｜`feat/phase3-bedrock-athena` `[ドラフト]`
-- [ ] **3A**：`infra/modules/bedrock`・`analytics`・`chat_history`（Guardrails PII・インジェクション防御、Glue・Athena スキャン上限、マルチユーザー会話履歴用 DynamoDB `pk/sk`・30日 TTL）
+### Phase 3（Day 7-9）｜`feat/phase3-bedrock-athena` `[実装済み・未検証]`
+- [x] **3A**：`infra/modules/bedrock`・`analytics`・`chat_history`（Guardrails PII・インジェクション防御、Glue・Athena スキャン上限、マルチユーザー会話履歴用 DynamoDB `pk/sk`・30日 TTL）※ モジュール単体の `terraform validate`・ローカルゲート・独立レビュー（`APPROVE`）済み、実環境での `plan` / `apply` は未実施
 - [ ] **3B**：`infra/modules/compute`・`infra/envs/dev` 統合（最小権限 IAM（S3・Bedrock・DynamoDB 対象 ARN 限定）、Lambda 定義、`dev` 全量検証）
 - [ ] **3C**：`src/lambda_validator/` 拡張・単体テスト（Haiku / Nova Lite 連携、JWT `user_id` 抽出によるマルチユーザー会話履歴読み書き・Guardrails ブロック分岐の Mock 検証）
 
@@ -96,4 +96,10 @@ fin-bedrock-audit-platform/
 
 ## 6. Next Step
 
-Phase 2（`feat/phase2-lambda-validator`）の PR レビューおよび `main` マージ完了後、`feat/phase3-bedrock-athena` ブランチを作成し、マイクロステップ **3A**（`infra/modules/bedrock`・`analytics`・`chat_history` の実装）へ進む。
+`feat/phase3-bedrock-athena` ブランチ上で、マイクロステップ **3B**（`infra/modules/compute` の実装および `infra/envs/dev` への 3A 各モジュール統合）へ進む。
+
+- **申し送り事項**：
+  - `analytics` モジュールの `force_destroy` は既定値 `false` のため、`dev` 統合時は `force_destroy = var.force_destroy_buckets` を明示的に渡し、`terraform destroy` がクエリ結果の残存で失敗しないようにする。
+  - Lambda の最小権限 IAM は、`bedrock` モジュールの `default_model_arn`・`guardrail_arn`、`chat_history` モジュールの `table_arn`、`analytics` モジュールの各 ARN 出力のみを対象リソースとして限定する。
+  - `amazon.nova-lite-v1:0` を東京リージョンで利用する場合はクロスリージョン推論プロファイル（`apac.` 接頭辞）が必要となる可能性があるため、既定モデルは `anthropic.claude-3-haiku-20240307-v1:0` を維持する。
+  - Guardrails の ANONYMIZE が入力側に適用されるか、および日本語本文に対する PII 検知精度は、3C の Mock テストと実環境検証で確認する。
