@@ -1,0 +1,98 @@
+variable "project_name" {
+  description = "Guardrail の命名および共通タグに使用するプロジェクト名"
+  type        = string
+}
+
+variable "environment" {
+  description = "デプロイ先環境名（例: dev, stg, prod）"
+  type        = string
+}
+
+variable "default_model_id" {
+  description = "監査推論に使用する既定の Bedrock 基盤モデル ID（FinOps 規約により低単価軽量モデルのみ許可）"
+  type        = string
+  default     = "anthropic.claude-3-haiku-20240307-v1:0"
+
+  validation {
+    condition = contains([
+      "anthropic.claude-3-haiku-20240307-v1:0",
+      "amazon.nova-lite-v1:0",
+    ], var.default_model_id)
+    error_message = "default_model_id は anthropic.claude-3-haiku-20240307-v1:0 または amazon.nova-lite-v1:0 のいずれかを指定してください。"
+  }
+}
+
+variable "prompt_attack_filter_strength" {
+  description = "プロンプトインジェクション（PROMPT_ATTACK）フィルターの入力側検知強度（無効化防止のため MEDIUM 以上のみ許可）"
+  type        = string
+  default     = "HIGH"
+
+  validation {
+    condition     = contains(["MEDIUM", "HIGH"], var.prompt_attack_filter_strength)
+    error_message = "prompt_attack_filter_strength は MEDIUM または HIGH を指定してください。"
+  }
+}
+
+variable "content_filter_strength" {
+  description = "有害コンテンツ（ヘイト・侮辱・性的・暴力・不正行為）フィルターの入出力検知強度"
+  type        = string
+  default     = "MEDIUM"
+
+  validation {
+    condition     = contains(["LOW", "MEDIUM", "HIGH"], var.content_filter_strength)
+    error_message = "content_filter_strength は LOW / MEDIUM / HIGH のいずれかを指定してください。"
+  }
+}
+
+variable "pii_anonymize_entity_types" {
+  description = "検知時にマスキング（ANONYMIZE）する PII エンティティ種別の一覧"
+  type        = list(string)
+  default = [
+    "NAME",
+    "PHONE",
+    "EMAIL",
+    "ADDRESS",
+  ]
+
+  validation {
+    condition     = length(var.pii_anonymize_entity_types) > 0
+    error_message = "PII マスキングを無効化しないため、pii_anonymize_entity_types には 1 件以上を指定してください。"
+  }
+}
+
+variable "pii_block_entity_types" {
+  description = "検知時にリクエスト自体を遮断（BLOCK）する高機密 PII エンティティ種別の一覧"
+  type        = list(string)
+  default = [
+    "CREDIT_DEBIT_CARD_NUMBER",
+    "CREDIT_DEBIT_CARD_CVV",
+    "CREDIT_DEBIT_CARD_EXPIRY",
+    "PIN",
+    "PASSWORD",
+    "AWS_ACCESS_KEY",
+    "AWS_SECRET_KEY",
+  ]
+
+  validation {
+    condition     = length(var.pii_block_entity_types) > 0
+    error_message = "高機密情報の遮断を無効化しないため、pii_block_entity_types には 1 件以上を指定してください。"
+  }
+}
+
+variable "blocked_input_message" {
+  description = "入力プロンプトが Guardrail により遮断された際に利用者へ返却する日本語メッセージ"
+  type        = string
+  default     = "申し訳ございません。入力内容にセキュリティポリシー違反（機密情報の含有または不正な指示の疑い）が検知されたため、処理を中止しました。内容をご確認のうえ、再度お試しください。"
+}
+
+variable "blocked_output_message" {
+  description = "モデル応答が Guardrail により遮断された際に利用者へ返却する日本語メッセージ"
+  type        = string
+  default     = "申し訳ございません。生成された回答にコンプライアンス上の問題が検知されたため、表示を差し止めました。担当部署までお問い合わせください。"
+}
+
+variable "tags" {
+  description = "全 Bedrock 関連リソースへ付与する追加共通タグ"
+  type        = map(string)
+  default     = {}
+}
