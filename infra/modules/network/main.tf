@@ -40,7 +40,7 @@ resource "aws_subnet" "private" {
   })
 }
 
-# プライベートサブネット用ルートテーブル（S3 Gateway Endpoint 経由の通信のみ許可）
+# プライベートサブネット用ルートテーブル（S3・DynamoDB Gateway Endpoint 経由の通信のみ許可）
 resource "aws_route_table" "private" {
   vpc_id = aws_vpc.this.id
 
@@ -68,47 +68,55 @@ resource "aws_vpc_endpoint" "s3" {
   })
 }
 
-# Bedrock Interface Endpoint 専用セキュリティグループ（enable_private_endpoints = true 時のみ作成）
-resource "aws_security_group" "bedrock_endpoint" {
-  count = var.enable_private_endpoints ? 1 : 0
-
-  name        = "${local.name_prefix}-bedrock-vpce-sg"
-  description = "VPC 内からの HTTPS 通信のみを Bedrock Interface Endpoint へ許可するセキュリティグループ"
-  vpc_id      = aws_vpc.this.id
-
-  ingress {
-    description = "VPC CIDR からの HTTPS 通信を許可"
-    from_port   = 443
-    to_port     = 443
-    protocol    = "tcp"
-    cidr_blocks = [aws_vpc.this.cidr_block]
-  }
-
-  egress {
-    description = "VPC 内への応答トラフィックのみ許可"
-    from_port   = 443
-    to_port     = 443
-    protocol    = "tcp"
-    cidr_blocks = [aws_vpc.this.cidr_block]
-  }
+# 無料の DynamoDB Gateway VPC Endpoint（VPC 内 Lambda から会話履歴テーブルへ NAT を経由せず到達）
+resource "aws_vpc_endpoint" "dynamodb" {
+  vpc_id            = aws_vpc.this.id
+  service_name      = "com.amazonaws.${data.aws_region.current.name}.dynamodb"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [aws_route_table.private.id]
 
   tags = merge(local.common_tags, {
-    Name = "${local.name_prefix}-bedrock-vpce-sg"
+    Name = "${local.name_prefix}-dynamodb-gateway-vpce"
   })
 }
 
-# 有料の Bedrock Runtime Interface VPC Endpoint（FinOps 方針に基づき変数フラグで切替制御）
-resource "aws_vpc_endpoint" "bedrock_runtime" {
+# Interface Endpoint 共通セキュリティグループ（enable_private_endpoints = true 時のみ作成）
+# - VPC CIDR からの HTTPS 受信のみ許可（エンドポイントは自ら通信を開始しないため送信ルールは設けない）
+# - description は AWS 仕様により ASCII 文字のみ受け付けるため英語表記とする
+resource "aws_security_group" "interface_endpoints" {
   count = var.enable_private_endpoints ? 1 : 0
 
+  name        = "${local.name_prefix}-interface-vpce-sg"
+  description = "Interface endpoints SG: HTTPS ingress from VPC CIDR only"
+  vpc_id      = aws_vpc.this.id
+
+  ingress {
+    description = "HTTPS from VPC CIDR"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = [aws_vpc.this.cidr_block]
+  }
+
+  tags = merge(local.common_tags, {
+    Name = "${local.name_prefix}-interface-vpce-sg"
+  })
+}
+
+# 有料の Interface VPC Endpoint（Bedrock Runtime・SNS）
+# - FinOps 方針により変数フラグで切替制御し、時間課金を抑えるため先頭 N 個の AZ（既定 1 AZ）のみに配置する
+# - 無効時は VPC 内 Lambda から Bedrock・SNS へ到達できないため、デモ実施時のみ有効化し検証後に無効化する運用とする
+resource "aws_vpc_endpoint" "interface" {
+  for_each = var.enable_private_endpoints ? toset(var.interface_endpoint_services) : toset([])
+
   vpc_id              = aws_vpc.this.id
-  service_name        = "com.amazonaws.${data.aws_region.current.name}.bedrock-runtime"
+  service_name        = "com.amazonaws.${data.aws_region.current.name}.${each.value}"
   vpc_endpoint_type   = "Interface"
-  subnet_ids          = aws_subnet.private[*].id
-  security_group_ids  = [aws_security_group.bedrock_endpoint[0].id]
+  subnet_ids          = slice(aws_subnet.private[*].id, 0, min(var.interface_endpoint_az_count, length(aws_subnet.private)))
+  security_group_ids  = [aws_security_group.interface_endpoints[0].id]
   private_dns_enabled = true
 
   tags = merge(local.common_tags, {
-    Name = "${local.name_prefix}-bedrock-runtime-vpce"
+    Name = "${local.name_prefix}-${each.value}-vpce"
   })
 }
