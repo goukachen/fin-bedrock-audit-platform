@@ -35,9 +35,27 @@ variable "private_subnet_cidrs" {
 }
 
 variable "enable_private_endpoints" {
-  description = "有料の Bedrock Interface Endpoint を有効化するフラグ（dev 環境では必ず既定値 false）"
+  description = "有料の Interface Endpoint（Bedrock Runtime・SNS、1 AZ 配置）を有効化するフラグ（既定値 false、Bedrock 連携のデモ実施時のみ一時的に true とし終了後に false へ戻す）"
   type        = bool
   default     = false
+}
+
+variable "bedrock_model_id" {
+  description = "会話 API が使用する低単価 Bedrock 基盤モデル ID"
+  type        = string
+  default     = "anthropic.claude-3-haiku-20240307-v1:0"
+}
+
+variable "enable_password_auth_flow" {
+  description = "AWS CLI での動作検証用に Cognito の USER_PASSWORD_AUTH フローを許可するフラグ（dev 環境のみ true）"
+  type        = bool
+  default     = true
+}
+
+variable "validator_layer_arns" {
+  description = "検証 Lambda に付与するレイヤー ARN 一覧（pyarrow を含む arm64 版 AWS SDK for pandas マネージドレイヤー ARN を terraform.tfvars で指定）"
+  type        = list(string)
+  default     = []
 }
 
 variable "monthly_budget_limit_usd" {

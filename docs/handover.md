@@ -15,7 +15,8 @@
 
 | レイヤー | 採用サービス・構成 | FinOps・セキュリティ・マルチユーザー設計方針 |
 | :--- | :--- | :--- |
-| **ネットワーク** | Amazon VPC、プライベートサブネット、S3 Gateway VPC Endpoint | NAT Gateway は作成禁止。無料の S3 Gateway Endpoint のみをデフォルト作成。有料の Bedrock Interface Endpoint（AWS PrivateLink）は変数 `enable_private_endpoints` で制御し、`dev` 環境では `false` を既定値とする。 |
+| **ネットワーク** | Amazon VPC、プライベートサブネット、S3 / DynamoDB Gateway VPC Endpoint、Bedrock Runtime / SNS Interface VPC Endpoint | NAT Gateway は作成禁止。Lambda はすべてプライベートサブネット内に配置し、無料の S3・DynamoDB Gateway Endpoint を常時作成。有料の Bedrock Runtime・SNS Interface Endpoint（AWS PrivateLink）は変数 `enable_private_endpoints` で制御し、1 AZ のみに配置する。`dev` 環境では `false` を既定値とし、Bedrock 連携のデモ実施時のみ一時的に有効化する（無効時は VPC 内 Lambda から Bedrock・SNS へ到達不可）。 |
+| **API・認証** | Amazon API Gateway（HTTP API）、Amazon Cognito ユーザープール | 自己サインアップを禁止したユーザープールで監査担当者を管理し、HTTP API の JWT オーソライザーで署名・発行者・クライアント ID を検証する。Lambda は検証済みクレーム `sub` のみを `user_id` として採用。ルート単位スロットリングで不正利用による従量課金の急増を抑止し、アクセスログは 3 日保持。 |
 | **認証・暗号化・コスト監視** | AWS IAM（GitHub OIDC）、S3 SSE-S3（AES256）、AWS Budgets、CloudWatch Logs | GitHub Actions は OIDC キーレス認証のみ許可し、IAM Role は最小権限（ワイルドカード `*` 禁止）とする。カスタム KMS CMK は作成せず無料暗号化を採用。AWS Budgets 月額上限 **$1.00**（実績・予測 80% 超過で通知）、CloudWatch Logs 保持期間 **3 日**。 |
 | **データ取込・検証** | Amazon S3 3層バケット（`raw` / `processed` / `quarantine`）、ステートレス AWS Lambda（Python） | 形式検証・冪等性チェック・異常データ隔離（`quarantine`）・Parquet 変換を実行。Lambda は完全ステートレス設計とし、グローバル変数やクラス属性での会話履歴キャッシュを禁止（ウォームスタート再利用によるユーザー間データ混在を防止）。 |
 | **マルチユーザー会話履歴管理** | Amazon DynamoDB | `billing_mode = "PAY_PER_REQUEST"`、無料デフォルト SSE（`kms_key_arn` 未指定）、30日 TTL、および `dev` 環境は PITR 無効（`enable_pitr = false`）。`pk = USER#{user_id}#SESSION#{session_id}` / `sk = MSG#{ISO8601}` の複合キー設計とし、サーバー側 JWT 認証コンテキストから抽出した `user_id` のみで読み書きを強制分離する（IDOR 対策）。 |
@@ -32,11 +33,13 @@ fin-bedrock-audit-platform/
 │   └── workflows/               # GitHub OIDC 連携 CI/CD・品質検査・自動マージ
 ├── infra/
 │   ├── modules/
-│   │   ├── network/             # VPC・プライベートサブネット・S3 Gateway Endpoint
+│   │   ├── network/             # VPC・プライベートサブネット・Gateway / Interface Endpoint
 │   │   ├── storage/             # S3 3層バケット（raw / processed / quarantine）
 │   │   ├── analytics/           # Glue Data Catalog・Athena Workgroup
 │   │   ├── chat_history/        # マルチユーザー会話履歴用 DynamoDB テーブル
-│   │   ├── compute/             # Lambda 関数・最小権限 IAM Role
+│   │   ├── compute/             # VPC 内 Lambda（検証・会話 API）・最小権限 IAM Role
+│   │   ├── auth/                # Cognito ユーザープール・アプリクライアント
+│   │   ├── api/                 # API Gateway HTTP API・JWT オーソライザー
 │   │   ├── bedrock/             # Bedrock Guardrails・呼び出し権限設定
 │   │   └── monitoring/          # AWS Budgets ($1.00)・CloudWatch Logs (3日保持)・SNS
 │   └── envs/
@@ -82,8 +85,8 @@ fin-bedrock-audit-platform/
 
 ### Phase 3（Day 7-9）｜`feat/phase3-bedrock-athena` `[実装済み・未検証]`
 - [x] **3A**：`infra/modules/bedrock`・`analytics`・`chat_history`（Guardrails PII・インジェクション防御、Glue・Athena スキャン上限、マルチユーザー会話履歴用 DynamoDB `pk/sk`・30日 TTL）※ モジュール単体の `terraform validate`・ローカルゲート・独立レビュー（`APPROVE`）済み、実環境での `plan` / `apply` は未実施
-- [ ] **3B**：`infra/modules/compute`・`infra/envs/dev` 統合（最小権限 IAM（S3・Bedrock・DynamoDB 対象 ARN 限定）、Lambda 定義、`dev` 全量検証）
-- [ ] **3C**：`src/lambda_validator/` 拡張・単体テスト（Haiku / Nova Lite 連携、JWT `user_id` 抽出によるマルチユーザー会話履歴読み書き・Guardrails ブロック分岐の Mock 検証）
+- [x] **3B**：`infra/modules/network`（DynamoDB Gateway Endpoint・Bedrock Runtime / SNS Interface Endpoint 1 AZ 切替）・`compute`（VPC 内 Lambda 2 関数、対象 ARN 限定の最小権限 IAM）・`auth`（Cognito）・`api`（HTTP API・JWT オーソライザー）・`infra/envs/dev` 全モジュール統合 ※ `terraform validate`・ローカルゲート・独立レビュー済み、実環境での `plan` / `apply` は未実施
+- [ ] **3C**：`src/chat_api/` 新規実装・単体テスト（Haiku / Nova Lite 連携、JWT クレーム `sub` 抽出によるマルチユーザー会話履歴読み書き・Guardrails ブロック分岐・Interface Endpoint 無効時のタイムアウト処理の Mock 検証）
 
 ### Phase 4（Day 10-12）｜`feat/phase4-dbt-cicd` `[ドラフト]`
 - [ ] **4A**：`dbt_project/`（`staging` → `marts` 日次コンプライアンス集計、日本語 `schema.yml`、DuckDB ローカル `dbt test`）
@@ -96,10 +99,13 @@ fin-bedrock-audit-platform/
 
 ## 6. Next Step
 
-`feat/phase3-bedrock-athena` ブランチ上で、マイクロステップ **3B**（`infra/modules/compute` の実装および `infra/envs/dev` への 3A 各モジュール統合）へ進む。
+`feat/phase3-bedrock-athena` ブランチ上で、マイクロステップ **3C**（`src/chat_api/` の会話 API Lambda 実装および Mock 単体テスト）へ進む。
 
 - **申し送り事項**：
-  - `analytics` モジュールの `force_destroy` は既定値 `false` のため、`dev` 統合時は `force_destroy = var.force_destroy_buckets` を明示的に渡し、`terraform destroy` がクエリ結果の残存で失敗しないようにする。
-  - Lambda の最小権限 IAM は、`bedrock` モジュールの `default_model_arn`・`guardrail_arn`、`chat_history` モジュールの `table_arn`、`analytics` モジュールの各 ARN 出力のみを対象リソースとして限定する。
+  - 会話 API Lambda のハンドラは `chat_api.handler.lambda_handler`（環境変数 `CHAT_TABLE_NAME`・`TTL_ATTRIBUTE_NAME`・`MESSAGE_RETENTION_DAYS`・`BEDROCK_MODEL_ID`・`GUARDRAIL_ID`・`GUARDRAIL_VERSION`・`ALERT_TOPIC_ARN`）とし、利用者識別子は `event.requestContext.authorizer.jwt.claims.sub` のみから取得する。
+  - Interface Endpoint 無効時は Bedrock・SNS への接続がタイムアウトするため、boto3 クライアントに短い `connect_timeout`（2〜3 秒）と再試行 1 回の `Config` を設定し、日本語エラーメッセージ付きの 503 応答を返却する。
+  - 検証 Lambda は pyarrow を Lambda レイヤーから読み込むため、`validator_layer_arns`（arm64 版 AWS SDK for pandas マネージドレイヤー）を指定するまで raw バケットの S3 イベント通知は作成されない。
+  - セキュリティグループおよび IAM ロールの `description` は AWS 仕様により ASCII 文字のみ受け付けるため英語表記とし、日本語の説明はコメントに記載する。
+  - VPC 内 Lambda の ENI 解放待ちにより、`terraform destroy` 時のセキュリティグループ・サブネット削除に 20〜40 分程度を要する場合がある（5A の destroy 手順に記載する）。
   - `amazon.nova-lite-v1:0` を東京リージョンで利用する場合はクロスリージョン推論プロファイル（`apac.` 接頭辞）が必要となる可能性があるため、既定モデルは `anthropic.claude-3-haiku-20240307-v1:0` を維持する。
   - Guardrails の ANONYMIZE が入力側に適用されるか、および日本語本文に対する PII 検知精度は、3C の Mock テストと実環境検証で確認する。
