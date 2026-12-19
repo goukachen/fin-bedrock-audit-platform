@@ -96,3 +96,34 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "guardrail_profile_id" {
+  description = "Standard 階層の Guardrail が利用するクロスリージョン Guardrail プロファイル ID（東京リージョンから利用可能なのは APAC プロファイルのみ）"
+  type        = string
+  default     = "apac.guardrail.v1:0"
+
+  validation {
+    condition     = contains(["apac.guardrail.v1:0"], var.guardrail_profile_id)
+    error_message = "guardrail_profile_id は apac.guardrail.v1:0 を指定してください。"
+  }
+}
+
+# AWS 側で APAC プロファイルの宛先リージョンが追加された場合、ApplyGuardrail が断続的に拒否される可能性があるため、
+# 定期的に公式ドキュメント「Supported Regions for cross-Region guardrail inference」の表と突合すること
+variable "guardrail_profile_destination_regions" {
+  description = "Guardrail プロファイルのルーティング先リージョン一覧（AWS 公式ドキュメント記載の ap-northeast-1 ソース時の宛先。bedrock:ApplyGuardrail の許可対象 ARN 生成に使用）"
+  type        = list(string)
+  default = [
+    "ap-northeast-1",
+    "ap-northeast-2",
+    "ap-northeast-3",
+    "ap-south-1",
+    "ap-southeast-1",
+    "ap-southeast-2",
+  ]
+
+  validation {
+    condition     = length(var.guardrail_profile_destination_regions) > 0
+    error_message = "guardrail_profile_destination_regions には 1 件以上を指定してください。"
+  }
+}

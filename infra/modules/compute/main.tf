@@ -295,7 +295,7 @@ data "aws_iam_policy_document" "chat" {
     sid       = "ApplyAuditGuardrail"
     effect    = "Allow"
     actions   = ["bedrock:ApplyGuardrail"]
-    resources = [var.guardrail_arn]
+    resources = concat([var.guardrail_arn], var.guardrail_profile_arns)
   }
 
   statement {

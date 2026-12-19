@@ -183,6 +183,16 @@ variable "guardrail_arn" {
   type        = string
 }
 
+variable "guardrail_profile_arns" {
+  description = "Standard 階層 Guardrail のクロスリージョン評価で利用される Guardrail プロファイル ARN 一覧（bedrock:ApplyGuardrail の対象限定）"
+  type        = list(string)
+
+  validation {
+    condition     = length(var.guardrail_profile_arns) > 0
+    error_message = "Standard 階層の Guardrail 評価には Guardrail プロファイル ARN が必要なため、guardrail_profile_arns には 1 件以上を指定してください。"
+  }
+}
+
 variable "guardrail_version" {
   description = "推論時に適用する Bedrock Guardrail の固定バージョン"
   type        = string

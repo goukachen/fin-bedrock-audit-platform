@@ -115,6 +115,7 @@ module "compute" {
   bedrock_foundation_model_arns = module.bedrock.foundation_model_arns
   guardrail_id                  = module.bedrock.guardrail_id
   guardrail_arn                 = module.bedrock.guardrail_arn
+  guardrail_profile_arns        = module.bedrock.guardrail_profile_arns
   guardrail_version             = module.bedrock.guardrail_version
 
   alerts_topic_arn         = module.monitoring.sns_topic_arn

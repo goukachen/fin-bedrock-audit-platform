@@ -27,3 +27,8 @@ output "foundation_model_arns" {
   description = "推論プロファイルのルーティング先基盤モデル ARN 一覧（プロファイル経由に限定した bedrock:InvokeModel 権限の対象）"
   value       = local.foundation_model_arns
 }
+
+output "guardrail_profile_arns" {
+  description = "Guardrail プロファイルの全ルーティング先 ARN 一覧（bedrock:ApplyGuardrail 権限の対象リソース限定用）"
+  value       = local.guardrail_profile_arns
+}

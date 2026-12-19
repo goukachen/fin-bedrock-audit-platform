@@ -4,6 +4,13 @@ data "aws_bedrock_inference_profile" "default" {
   inference_profile_id = var.default_model_id
 }
 
+# Guardrail プロファイル ARN の組み立て用（アカウント ID・パーティションのハードコード禁止）
+data "aws_caller_identity" "current" {}
+
+data "aws_partition" "current" {}
+
+data "aws_region" "current" {}
+
 locals {
   # Guardrail 名は英数字・ハイフン・アンダースコアのみ許可されるため既存命名規則をそのまま利用
   guardrail_name = "${var.project_name}-${var.environment}-audit-guardrail"
@@ -11,6 +18,16 @@ locals {
   # 推論プロファイル経由の呼び出しには、プロファイル自体とルーティング先全リージョンの基盤モデル双方への権限が必要
   inference_profile_arn = data.aws_bedrock_inference_profile.default.inference_profile_arn
   foundation_model_arns = sort([for m in data.aws_bedrock_inference_profile.default.models : m.model_arn])
+
+  # Standard 階層のクロスリージョン評価で利用される Guardrail プロファイルの全ルーティング先 ARN
+  # （bedrock:ApplyGuardrail はソースリージョンの Guardrail と全ルーティング先のプロファイル ARN 双方への許可が必要）
+  # cross_region_config はソースリージョン（デプロイ先）のプロファイル ARN 形式での指定が必須
+  source_guardrail_profile_arn = "arn:${data.aws_partition.current.partition}:bedrock:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:guardrail-profile/${var.guardrail_profile_id}"
+
+  guardrail_profile_arns = sort([
+    for region in var.guardrail_profile_destination_regions :
+    "arn:${data.aws_partition.current.partition}:bedrock:${region}:${data.aws_caller_identity.current.account_id}:guardrail-profile/${var.guardrail_profile_id}"
+  ])
 
   # 有害コンテンツフィルター対象カテゴリ（PROMPT_ATTACK は入力専用のため別定義）
   content_filter_types = toset(["HATE", "INSULTS", "SEXUAL", "VIOLENCE", "MISCONDUCT"])
@@ -34,7 +51,18 @@ resource "aws_bedrock_guardrail" "audit" {
   blocked_input_messaging   = var.blocked_input_message
   blocked_outputs_messaging = var.blocked_output_message
 
+  # Standard 階層はクロスリージョン評価が前提のため Guardrail プロファイルの指定が必須
+  # （東京リージョンから利用可能なのは APAC プロファイルのみで、評価処理は日本国外の APAC リージョンで行われる場合がある）
+  cross_region_config {
+    guardrail_profile_identifier = local.source_guardrail_profile_arn
+  }
+
   content_policy_config {
+    # Classic 階層は英語中心でありプロンプト攻撃検知が日本語に対応しないため、多言語対応の Standard 階層を採用
+    tier_config {
+      tier_name = "STANDARD"
+    }
+
     # プロンプトインジェクション・脱獄攻撃の検知（AWS 仕様により出力側強度は NONE 固定）
     filters_config {
       type            = "PROMPT_ATTACK"
@@ -56,12 +84,18 @@ resource "aws_bedrock_guardrail" "audit" {
 
   sensitive_information_policy_config {
     # 氏名・電話番号などの一般 PII はプレースホルダーへ置換（ANONYMIZE）して処理を継続
+    # 入出力別アクションを明示しない場合、ANONYMIZE は入力（INPUT）評価で適用されないことを実機検証で確認したため、
+    # 入力・出力の双方に明示的に適用する（入力段階でマスキングし、モデル送信前および会話履歴保存前に PII を除去）
     dynamic "pii_entities_config" {
       for_each = toset(var.pii_anonymize_entity_types)
 
       content {
-        type   = pii_entities_config.value
-        action = "ANONYMIZE"
+        type           = pii_entities_config.value
+        action         = "ANONYMIZE"
+        input_action   = "ANONYMIZE"
+        input_enabled  = true
+        output_action  = "ANONYMIZE"
+        output_enabled = true
       }
     }
 
@@ -70,8 +104,12 @@ resource "aws_bedrock_guardrail" "audit" {
       for_each = toset(var.pii_block_entity_types)
 
       content {
-        type   = pii_entities_config.value
-        action = "BLOCK"
+        type           = pii_entities_config.value
+        action         = "BLOCK"
+        input_action   = "BLOCK"
+        input_enabled  = true
+        output_action  = "BLOCK"
+        output_enabled = true
       }
     }
 
@@ -82,15 +120,24 @@ resource "aws_bedrock_guardrail" "audit" {
       description = "国内携帯電話番号（070/080/090 から始まる 11 桁、ハイフン有無を許容）"
       pattern     = "0[789]0-?[0-9]{4}-?[0-9]{4}"
       action      = "ANONYMIZE"
+      # PHONE エンティティと同一箇所を二重検知した場合はプレースホルダーが連続するが、検知漏れ防止を優先する
+      input_action   = "ANONYMIZE"
+      input_enabled  = true
+      output_action  = "ANONYMIZE"
+      output_enabled = true
     }
 
     # 個人番号（マイナンバー）は法令上の特定個人情報のため遮断
     # 口座番号など正当な 12 桁数値の誤遮断を避けるため、4-4-4 のハイフン区切り表記に限定して検知
     regexes_config {
-      name        = "jp-individual-number"
-      description = "マイナンバー形式（4 桁ずつハイフンで区切られた 12 桁の数字列）"
-      pattern     = "[0-9]{4}-[0-9]{4}-[0-9]{4}"
-      action      = "BLOCK"
+      name           = "jp-individual-number"
+      description    = "マイナンバー形式（4 桁ずつハイフンで区切られた 12 桁の数字列）"
+      pattern        = "[0-9]{4}-[0-9]{4}-[0-9]{4}"
+      action         = "BLOCK"
+      input_action   = "BLOCK"
+      input_enabled  = true
+      output_action  = "BLOCK"
+      output_enabled = true
     }
   }
 
@@ -103,4 +150,11 @@ resource "aws_bedrock_guardrail" "audit" {
 resource "aws_bedrock_guardrail_version" "audit" {
   guardrail_arn = aws_bedrock_guardrail.audit.guardrail_arn
   description   = "Terraform 管理下の監査用ガードレール固定バージョン"
+
+  # Guardrail 本体の設定変更時に新バージョンを発行し、Lambda が旧設定のバージョンを参照し続けることを防止
+  # 新バージョン作成 → Lambda 環境変数更新 → 旧バージョン削除の順とし、切替時の無停止を担保
+  lifecycle {
+    create_before_destroy = true
+    replace_triggered_by  = [aws_bedrock_guardrail.audit]
+  }
 }
