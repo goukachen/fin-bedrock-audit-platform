@@ -24,6 +24,9 @@ DEFAULT_LLM_MODEL = "qwen4-max"
 # 推論（思考）モデルは推論過程も出力トークン上限を消費するため、十分な余裕を確保する
 DEFAULT_LLM_MAX_TOKENS = 8192
 DEFAULT_LLM_TIMEOUT_SECONDS = 300
+# リポジトリ変数の誤設定による想定外の課金・長時間実行を防ぐための上限値
+MAX_LLM_MAX_TOKENS = 16384
+MAX_LLM_TIMEOUT_SECONDS = 600
 COMMENT_MARKER = "<!-- ai-pr-review-marker -->"
 MAX_DIFF_CHARS = 24000
 IGNORED_FILENAMES = frozenset({"uv.lock", "package-lock.json", "poetry.lock"})
@@ -209,16 +212,28 @@ def _extract_text(content: Any) -> str:
     if isinstance(content, str):
         return content.strip()
     if isinstance(content, list):
-        parts = [
-            str(part.get("text", "")) if isinstance(part, dict) else str(part)
-            for part in content
-        ]
+        # 分割されたテキストパートは連続した本文の断片であるため区切りなしで連結し、
+        # 推論過程・画像等の非テキストパートは本文に含めない
+        parts: list[str] = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict) and part.get("type", "text") == "text":
+                parts.append(str(part.get("text", "")))
         return "".join(parts).strip()
     return str(content).strip()
 
 
-def _parse_bool_env(raw: str | None) -> bool | None:
-    """真偽値の環境変数を解釈する。未設定・空文字・解釈不能な値は None を返す。"""
+def _warn(message: str) -> None:
+    """設定値の補正など、処理は継続するが確認が必要な事象を標準エラーへ出力する。"""
+    print(f"警告: {message}", file=sys.stderr)
+
+
+def _parse_bool_env(raw: str | None, name: str = "") -> bool | None:
+    """真偽値の環境変数を解釈する。未設定・空文字・解釈不能な値は None を返す。
+
+    解釈不能な値の場合はパラメータ未送信となるため、警告を出力する。
+    """
     if raw is None:
         return None
     normalized = raw.strip().lower()
@@ -226,16 +241,35 @@ def _parse_bool_env(raw: str | None) -> bool | None:
         return True
     if normalized in {"0", "false", "no", "off"}:
         return False
+    if normalized:
+        _warn(f"{name or '真偽値設定'} の値 {raw!r} を解釈できないため未指定として扱います。")
     return None
 
 
-def _parse_positive_int_env(raw: str | None, default: int) -> int:
-    """正の整数の環境変数を解釈する。不正値の場合は既定値を返す。"""
-    try:
-        value = int((raw or "").strip())
-    except ValueError:
+def _parse_positive_int_env(
+    raw: str | None, default: int, maximum: int | None = None, name: str = ""
+) -> int:
+    """正の整数の環境変数を解釈する。
+
+    未設定時は既定値、不正値の場合は警告のうえ既定値を返す。
+    maximum を超える値は誤設定による過剰課金を防ぐため上限値へ丸め、警告を出力する。
+    """
+    label = name or "整数設定"
+    stripped = (raw or "").strip()
+    if not stripped:
         return default
-    return value if value > 0 else default
+    try:
+        value = int(stripped)
+    except ValueError:
+        _warn(f"{label} の値 {raw!r} は整数ではないため既定値 {default} を使用します。")
+        return default
+    if value <= 0:
+        _warn(f"{label} の値 {value} は正の整数ではないため既定値 {default} を使用します。")
+        return default
+    if maximum is not None and value > maximum:
+        _warn(f"{label} の値 {value} は上限 {maximum} を超えるため {maximum} に丸めます。")
+        return maximum
+    return value
 
 
 def _build_empty_content_error(
@@ -256,7 +290,7 @@ def _build_empty_content_error(
     hint = ""
     if finish_reason == "length":
         hint = (
-            " 出力トークン上限に到達しました。推論（思考）モデルでは推論過程が"
+            "出力トークン上限に到達しました。推論（思考）モデルでは推論過程が"
             "上限を消費し本文が生成されない場合があります。"
             "LLM_MAX_TOKENS の引き上げ、または LLM_ENABLE_THINKING=false の"
             "設定（プロバイダーが対応している場合）を検討してください。"
@@ -304,6 +338,11 @@ def request_ai_review(
             "LLM API から有効な応答（choices）を取得できませんでした。"
         )
     choice = choices[0]
+    if not isinstance(choice, dict):
+        raise RuntimeError(
+            "LLM API の応答形式が不正です"
+            f"（choices[0] の型: {type(choice).__name__}）。"
+        )
     usage = response.get("usage")
     print(
         f"LLM 応答受信: finish_reason={choice.get('finish_reason')!r}, "
@@ -419,11 +458,19 @@ def main() -> int:
         model=llm_model,
         api_key=llm_api_key,
         max_tokens=_parse_positive_int_env(
-            os.environ.get("LLM_MAX_TOKENS"), DEFAULT_LLM_MAX_TOKENS
+            os.environ.get("LLM_MAX_TOKENS"),
+            DEFAULT_LLM_MAX_TOKENS,
+            maximum=MAX_LLM_MAX_TOKENS,
+            name="LLM_MAX_TOKENS",
         ),
-        enable_thinking=_parse_bool_env(os.environ.get("LLM_ENABLE_THINKING")),
+        enable_thinking=_parse_bool_env(
+            os.environ.get("LLM_ENABLE_THINKING"), name="LLM_ENABLE_THINKING"
+        ),
         timeout=_parse_positive_int_env(
-            os.environ.get("LLM_TIMEOUT_SECONDS"), DEFAULT_LLM_TIMEOUT_SECONDS
+            os.environ.get("LLM_TIMEOUT_SECONDS"),
+            DEFAULT_LLM_TIMEOUT_SECONDS,
+            maximum=MAX_LLM_TIMEOUT_SECONDS,
+            name="LLM_TIMEOUT_SECONDS",
         ),
     )
     comment_body = format_comment_body(

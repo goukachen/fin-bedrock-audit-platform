@@ -17,6 +17,8 @@ jobs:
   ai-review:
     name: 日本語 AI 品質レビューレポート生成
     runs-on: ubuntu-latest
+    # LLM 呼び出しのタイムアウト上限（600 秒）に準備処理分の余裕を加え、ジョブ全体の実行時間に上限を設ける
+    timeout-minutes: 15
     # ドラフト PR および外部フォークからの PR（シークレット保護のため）は除外する
     if: >-
       !github.event.pull_request.draft &&
