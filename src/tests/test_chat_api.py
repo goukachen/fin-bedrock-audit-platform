@@ -42,6 +42,8 @@ SETTINGS = ChatSettings(
     model_id="jp.anthropic.claude-haiku-5-5",
     guardrail_id="gr-test",
     guardrail_version="1",
+    output_guardrail_id="gr-output-test",
+    output_guardrail_version="2",
     alert_topic_arn=f"arn:aws:sns:ap-northeast-1:{'0' * 12}:test-alerts",
 )
 
@@ -618,3 +620,19 @@ def test_denied_topic_block_is_labelled_by_topic_name_and_alerted(table: Any) ->
     assert "money-laundering-instructions" in message
     assert "DENY" not in message
     assert request not in message
+
+
+def test_input_and_output_use_separate_guardrails(table: Any) -> None:
+    """入力は入力用、応答は拒否トピックなしの出力用 Guardrail で評価することを確認する。"""
+    bedrock = _build_bedrock_mock(_guardrail_none())
+
+    handle_request(_post_chat("疑わしい取引の監査観点を教えて"), SETTINGS, _clients(table, bedrock))
+
+    calls = {
+        c.kwargs["source"]: (c.kwargs["guardrailIdentifier"], c.kwargs["guardrailVersion"])
+        for c in bedrock.apply_guardrail.call_args_list
+    }
+    assert calls == {
+        "INPUT": (SETTINGS.guardrail_id, SETTINGS.guardrail_version),
+        "OUTPUT": (SETTINGS.output_guardrail_id, SETTINGS.output_guardrail_version),
+    }

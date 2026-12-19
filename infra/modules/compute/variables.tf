@@ -174,7 +174,7 @@ variable "bedrock_foundation_model_arns" {
 }
 
 variable "guardrail_id" {
-  description = "推論時に適用する Bedrock Guardrail の ID"
+  description = "利用者入力の評価に適用する入力評価用 Bedrock Guardrail の ID"
   type        = string
 }
 
@@ -195,6 +195,21 @@ variable "guardrail_profile_arns" {
 
 variable "guardrail_version" {
   description = "推論時に適用する Bedrock Guardrail の固定バージョン"
+  type        = string
+}
+
+variable "output_guardrail_id" {
+  description = "モデル応答の評価に適用する出力評価用 Bedrock Guardrail の ID（拒否トピックを持たない構成）"
+  type        = string
+}
+
+variable "output_guardrail_arn" {
+  description = "出力評価用 Bedrock Guardrail の ARN（bedrock:ApplyGuardrail の対象限定）"
+  type        = string
+}
+
+variable "output_guardrail_version" {
+  description = "出力評価用 Bedrock Guardrail の固定バージョン"
   type        = string
 }
 

@@ -94,6 +94,9 @@ class ChatSettings:
     model_id: str
     guardrail_id: str
     guardrail_version: str
+    # 出力評価用 Guardrail は拒否トピックを持たない（正当な AML 解説を含む応答の誤遮断防止）
+    output_guardrail_id: str
+    output_guardrail_version: str
     alert_topic_arn: str
 
     @classmethod
@@ -106,6 +109,8 @@ class ChatSettings:
             "model_id": "BEDROCK_MODEL_ID",
             "guardrail_id": "GUARDRAIL_ID",
             "guardrail_version": "GUARDRAIL_VERSION",
+            "output_guardrail_id": "OUTPUT_GUARDRAIL_ID",
+            "output_guardrail_version": "OUTPUT_GUARDRAIL_VERSION",
             "alert_topic_arn": "ALERT_TOPIC_ARN",
         }
         values = {field: os.environ.get(name, "").strip() for field, name in required.items()}
@@ -119,6 +124,8 @@ class ChatSettings:
             model_id=values["model_id"],
             guardrail_id=values["guardrail_id"],
             guardrail_version=values["guardrail_version"],
+            output_guardrail_id=values["output_guardrail_id"],
+            output_guardrail_version=values["output_guardrail_version"],
             alert_topic_arn=values["alert_topic_arn"],
         )
 
@@ -295,8 +302,8 @@ def _handle_post_chat(
     output_check = _call_bedrock(
         apply_guardrail,
         clients.guardrail_client,
-        settings.guardrail_id,
-        settings.guardrail_version,
+        settings.output_guardrail_id,
+        settings.output_guardrail_version,
         SOURCE_OUTPUT,
         raw_reply,
     )

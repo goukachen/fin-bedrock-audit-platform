@@ -295,7 +295,7 @@ data "aws_iam_policy_document" "chat" {
     sid       = "ApplyAuditGuardrail"
     effect    = "Allow"
     actions   = ["bedrock:ApplyGuardrail"]
-    resources = concat([var.guardrail_arn], var.guardrail_profile_arns)
+    resources = concat([var.guardrail_arn, var.output_guardrail_arn], var.guardrail_profile_arns)
   }
 
   statement {
@@ -343,13 +343,15 @@ resource "aws_lambda_function" "chat" {
 
   environment {
     variables = {
-      CHAT_TABLE_NAME        = var.chat_table_name
-      TTL_ATTRIBUTE_NAME     = var.chat_ttl_attribute_name
-      MESSAGE_RETENTION_DAYS = tostring(var.chat_message_retention_days)
-      BEDROCK_MODEL_ID       = var.bedrock_model_id
-      GUARDRAIL_ID           = var.guardrail_id
-      GUARDRAIL_VERSION      = var.guardrail_version
-      ALERT_TOPIC_ARN        = var.alerts_topic_arn
+      CHAT_TABLE_NAME          = var.chat_table_name
+      TTL_ATTRIBUTE_NAME       = var.chat_ttl_attribute_name
+      MESSAGE_RETENTION_DAYS   = tostring(var.chat_message_retention_days)
+      BEDROCK_MODEL_ID         = var.bedrock_model_id
+      GUARDRAIL_ID             = var.guardrail_id
+      GUARDRAIL_VERSION        = var.guardrail_version
+      OUTPUT_GUARDRAIL_ID      = var.output_guardrail_id
+      OUTPUT_GUARDRAIL_VERSION = var.output_guardrail_version
+      ALERT_TOPIC_ARN          = var.alerts_topic_arn
     }
   }
 

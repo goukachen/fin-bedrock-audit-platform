@@ -117,6 +117,9 @@ module "compute" {
   guardrail_arn                 = module.bedrock.guardrail_arn
   guardrail_profile_arns        = module.bedrock.guardrail_profile_arns
   guardrail_version             = module.bedrock.guardrail_version
+  output_guardrail_id           = module.bedrock.output_guardrail_id
+  output_guardrail_arn          = module.bedrock.output_guardrail_arn
+  output_guardrail_version      = module.bedrock.output_guardrail_version
 
   alerts_topic_arn         = module.monitoring.sns_topic_arn
   validator_log_group_name = module.monitoring.log_group_names[local.validator_log_group_name]
