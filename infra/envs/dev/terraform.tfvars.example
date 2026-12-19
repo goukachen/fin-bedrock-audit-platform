@@ -10,7 +10,7 @@ alert_email_addresses    = []
 force_destroy_buckets    = true
 
 # 会話 API・認証
-bedrock_model_id          = "jp.anthropic.claude-haiku-5-5"
+bedrock_model_id          = "apac.amazon.nova-lite-v1:0" # Anthropic 利用申請の承認後は "jp.anthropic.claude-haiku-5-5" へ変更
 enable_password_auth_flow = true
 
 # 検証 Lambda 用 pyarrow レイヤー（東京リージョン arm64 版 AWS SDK for pandas マネージドレイヤーの ARN を AWS 公式ドキュメントから転記）

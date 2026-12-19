@@ -110,4 +110,6 @@ Phase 3 のコード実装は完了。人手承認のうえで `dev` 環境の `
   - セキュリティグループおよび IAM ロールの `description` は AWS 仕様により ASCII 文字のみ受け付けるため英語表記とし、日本語の説明はコメントに記載する。
   - VPC 内 Lambda の ENI 解放待ちにより、`terraform destroy` 時のセキュリティグループ・サブネット削除に 20〜40 分程度を要する場合がある（5A の destroy 手順に記載する）。
   - 東京リージョンでは `anthropic.claude-3-haiku-20240307-v1:0` が提供終了（利用規約同意不可）となったため、既定モデルを推論プロファイル `jp.anthropic.claude-haiku-5-5`（東京・大阪のみへルーティング）へ変更した。IAM は推論プロファイル ARN と、`bedrock:InferenceProfileArn` 条件付きのルーティング先基盤モデル ARN のみに限定する。Claude Haiku 5.5 は temperature 指定を受け付けないため、Converse 呼び出しでは指定しない。
+  - 2026-12-19 の実機検証で、当該アカウントは Anthropic モデルの初回利用申請（ユースケース登録）が未提出のため Converse が `AccessDeniedException` となった。承認までの暫定措置として dev 環境の既定モデルを `apac.amazon.nova-lite-v1:0` とする。本プロファイルは東京・大阪に加えシドニー・ムンバイ・ソウル・シンガポールへルーティングされ得るため、推論処理が日本国外で行われる可能性がある（模擬データのみを扱う dev 環境では許容）。承認後は `bedrock_model_id = "jp.anthropic.claude-haiku-5-5"` に戻して plan / apply する。IAM はプロファイルのルーティング先を data source から動的取得するため、モデル切替時の修正は不要。
+  - 同検証で、Guardrail（Classic 階層）は日本語のプロンプトインジェクションおよび日本語文中の氏名・電話番号を検出できないことを確認した（英語のインジェクション、空白区切りのカード番号は検出）。Standard 階層への移行および Lambda 側の日本語 PII 事前検査を次のステップで対応する。
   - 入力側の ANONYMIZE は ApplyGuardrail（`source = INPUT`）の出力テキストを明示的に採用することで、モデル入力・会話履歴の双方へ確実に反映する設計とした。
