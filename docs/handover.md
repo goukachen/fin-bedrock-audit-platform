@@ -21,7 +21,7 @@
 | **データ取込・検証** | Amazon S3 3層バケット（`raw` / `processed` / `quarantine`）、ステートレス AWS Lambda（Python） | 形式検証・冪等性チェック・異常データ隔離（`quarantine`）・Parquet 変換を実行。Lambda は完全ステートレス設計とし、グローバル変数やクラス属性での会話履歴キャッシュを禁止（ウォームスタート再利用によるユーザー間データ混在を防止）。 |
 | **マルチユーザー会話履歴管理** | Amazon DynamoDB | `billing_mode = "PAY_PER_REQUEST"`、無料デフォルト SSE（`kms_key_arn` 未指定）、30日 TTL、および `dev` 環境は PITR 無効（`enable_pitr = false`）。`pk = USER#{user_id}#SESSION#{session_id}` / `sk = MSG#{ISO8601}` の複合キー設計とし、サーバー側 JWT 認証コンテキストから抽出した `user_id` のみで読み書きを強制分離する（IDOR 対策）。 |
 | **データ蓄積・分析** | Amazon S3（Parquet）、AWS Glue Data Catalog、Amazon Athena、`dbt-athena`（ローカル開発は DuckDB 併用） | RDS 等の常時稼働 DB を排除したサーバーレスレイクハウス構成。Athena Workgroup にスキャン量上限を設定し、意図しない課金を抑止する。 |
-| **生成AI監査・通知** | Amazon Bedrock（Claude 3 Haiku / Amazon Nova Lite）、Bedrock Guardrails、Amazon SNS | 低単価軽量モデルを採用し、Bedrock Guardrails により PII マスキングおよびプロンプトインジェクション防御を強制適用。コンプライアンス違反・高リスク検知時は SNS 経由で日本語アラートを通知する。 |
+| **生成AI監査・通知** | Amazon Bedrock（Claude Haiku 5.5 国内推論プロファイル `jp.` / Amazon Nova Lite）、Bedrock Guardrails、Amazon SNS | 低単価軽量モデルを採用し、Bedrock Guardrails により PII マスキングおよびプロンプトインジェクション防御を強制適用。コンプライアンス違反・高リスク検知時は SNS 経由で日本語アラートを通知する。 |
 
 ---
 
@@ -104,10 +104,10 @@ Phase 3 のコード実装は完了。人手承認のうえで `dev` 環境の `
 - **申し送り事項**：
   - 会話 API は `POST /chat`（入力 Guardrail → 直近 10 件の履歴 → Converse → 出力 Guardrail → マスキング済みテキストのみ保存）と `GET /sessions/{session_id}/messages` の 2 ルート。遮断時は会話履歴へ保存せず、入力内容を含まない日本語アラートを SNS へ通知する。
   - Guardrail が介入したにもかかわらず出力テキストが欠落している場合は、原文で処理を継続せず 500 を返却する（フェイルクローズ）。
-  - タイムアウト予算は ApplyGuardrail 最大 7 秒 × 2 回、Converse 最大 14 秒の合計 28 秒以内とし、Interface Endpoint 無効時は接続タイムアウト 2 秒で 503 を返却する。
+  - タイムアウト予算は ApplyGuardrail 最大 5 秒 × 2 回、Converse 最大 17 秒の合計 27 秒以内とし、Interface Endpoint 無効時は接続タイムアウト 2 秒で 503 を返却する。
   - 実環境での初回検証時は、日本語本文に対する PII 検知（ANONYMIZE）精度、プロンプトインジェクション文の遮断可否、`$default` ステージを含む Lambda 呼び出し許可の `source_arn` を確認する。
   - 検証 Lambda は pyarrow を Lambda レイヤーから読み込むため、`validator_layer_arns`（arm64 版 AWS SDK for pandas マネージドレイヤー）を指定するまで raw バケットの S3 イベント通知は作成されない。
   - セキュリティグループおよび IAM ロールの `description` は AWS 仕様により ASCII 文字のみ受け付けるため英語表記とし、日本語の説明はコメントに記載する。
   - VPC 内 Lambda の ENI 解放待ちにより、`terraform destroy` 時のセキュリティグループ・サブネット削除に 20〜40 分程度を要する場合がある（5A の destroy 手順に記載する）。
-  - `amazon.nova-lite-v1:0` を東京リージョンで利用する場合はクロスリージョン推論プロファイル（`apac.` 接頭辞）が必要となる可能性があるため、既定モデルは `anthropic.claude-3-haiku-20240307-v1:0` を維持する。
+  - 東京リージョンでは `anthropic.claude-3-haiku-20240307-v1:0` が提供終了（利用規約同意不可）となったため、既定モデルを推論プロファイル `jp.anthropic.claude-haiku-5-5`（東京・大阪のみへルーティング）へ変更した。IAM は推論プロファイル ARN と、`bedrock:InferenceProfileArn` 条件付きのルーティング先基盤モデル ARN のみに限定する。Claude Haiku 5.5 は temperature 指定を受け付けないため、Converse 呼び出しでは指定しない。
   - 入力側の ANONYMIZE は ApplyGuardrail（`source = INPUT`）の出力テキストを明示的に採用することで、モデル入力・会話履歴の双方へ確実に反映する設計とした。

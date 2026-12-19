@@ -154,13 +154,23 @@ variable "chat_message_retention_days" {
 }
 
 variable "bedrock_model_id" {
-  description = "会話 API が呼び出す Bedrock 基盤モデル ID"
+  description = "会話 API が呼び出す Bedrock 推論プロファイル ID（Converse API の modelId）"
   type        = string
 }
 
-variable "bedrock_model_arn" {
-  description = "会話 API が呼び出す Bedrock 基盤モデル ARN（bedrock:InvokeModel の対象限定）"
+variable "bedrock_inference_profile_arn" {
+  description = "会話 API が呼び出す Bedrock 推論プロファイル ARN（bedrock:InvokeModel の対象限定）"
   type        = string
+}
+
+variable "bedrock_foundation_model_arns" {
+  description = "推論プロファイルのルーティング先基盤モデル ARN 一覧（プロファイル経由の呼び出しに限定して許可）"
+  type        = list(string)
+
+  validation {
+    condition     = length(var.bedrock_foundation_model_arns) > 0
+    error_message = "bedrock_foundation_model_arns には 1 件以上を指定してください。"
+  }
 }
 
 variable "guardrail_id" {

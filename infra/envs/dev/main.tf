@@ -110,11 +110,12 @@ module "compute" {
   chat_ttl_attribute_name     = module.chat_history.ttl_attribute_name
   chat_message_retention_days = module.chat_history.message_retention_days
 
-  bedrock_model_id  = module.bedrock.default_model_id
-  bedrock_model_arn = module.bedrock.default_model_arn
-  guardrail_id      = module.bedrock.guardrail_id
-  guardrail_arn     = module.bedrock.guardrail_arn
-  guardrail_version = module.bedrock.guardrail_version
+  bedrock_model_id              = module.bedrock.default_model_id
+  bedrock_inference_profile_arn = module.bedrock.inference_profile_arn
+  bedrock_foundation_model_arns = module.bedrock.foundation_model_arns
+  guardrail_id                  = module.bedrock.guardrail_id
+  guardrail_arn                 = module.bedrock.guardrail_arn
+  guardrail_version             = module.bedrock.guardrail_version
 
   alerts_topic_arn         = module.monitoring.sns_topic_arn
   validator_log_group_name = module.monitoring.log_group_names[local.validator_log_group_name]

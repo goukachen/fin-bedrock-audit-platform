@@ -1,14 +1,16 @@
-# 基盤モデル ARN 組み立て用にリージョン・パーティションを動的取得（アカウント ID のハードコード禁止）
-data "aws_region" "current" {}
-
-data "aws_partition" "current" {}
+# クロスリージョン推論プロファイルの実体（ARN・ルーティング先の基盤モデル ARN 一覧）を動的取得
+# リージョン・アカウント ID をハードコードせず、AWS 側のルーティング先変更にも追従する
+data "aws_bedrock_inference_profile" "default" {
+  inference_profile_id = var.default_model_id
+}
 
 locals {
   # Guardrail 名は英数字・ハイフン・アンダースコアのみ許可されるため既存命名規則をそのまま利用
   guardrail_name = "${var.project_name}-${var.environment}-audit-guardrail"
 
-  # 基盤モデル ARN はアカウント非依存（アカウント ID 欄は空）のため、後続の最小権限 IAM でそのまま参照可能
-  default_model_arn = "arn:${data.aws_partition.current.partition}:bedrock:${data.aws_region.current.name}::foundation-model/${var.default_model_id}"
+  # 推論プロファイル経由の呼び出しには、プロファイル自体とルーティング先全リージョンの基盤モデル双方への権限が必要
+  inference_profile_arn = data.aws_bedrock_inference_profile.default.inference_profile_arn
+  foundation_model_arns = sort([for m in data.aws_bedrock_inference_profile.default.models : m.model_arn])
 
   # 有害コンテンツフィルター対象カテゴリ（PROMPT_ATTACK は入力専用のため別定義）
   content_filter_types = toset(["HATE", "INSULTS", "SEXUAL", "VIOLENCE", "MISCONDUCT"])

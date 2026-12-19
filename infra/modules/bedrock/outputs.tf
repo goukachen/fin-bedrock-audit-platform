@@ -14,11 +14,16 @@ output "guardrail_version" {
 }
 
 output "default_model_id" {
-  description = "監査推論に使用する既定の低単価 Bedrock 基盤モデル ID"
+  description = "監査推論に使用する既定の低単価 Bedrock 推論プロファイル ID（Converse API の modelId に指定）"
   value       = var.default_model_id
 }
 
-output "default_model_arn" {
-  description = "既定基盤モデルの ARN（bedrock:InvokeModel 権限の対象リソース限定用）"
-  value       = local.default_model_arn
+output "inference_profile_arn" {
+  description = "既定推論プロファイルの ARN（bedrock:InvokeModel 権限の対象リソース限定用）"
+  value       = local.inference_profile_arn
+}
+
+output "foundation_model_arns" {
+  description = "推論プロファイルのルーティング先基盤モデル ARN 一覧（プロファイル経由に限定した bedrock:InvokeModel 権限の対象）"
+  value       = local.foundation_model_arns
 }

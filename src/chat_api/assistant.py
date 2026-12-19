@@ -1,7 +1,8 @@
 """Bedrock Converse API による監査相談応答生成モジュール。
 
 Converse API はモデル非依存の共通リクエスト形式のため、
-Claude 3 Haiku と Amazon Nova Lite の切替をコード変更なしで実現できる。
+Claude Haiku 5.5 と Amazon Nova Lite の切替をコード変更なしで実現できる。
+Claude Haiku 5.5 は temperature 等のサンプリング値の変更を受け付けない（400 エラー）ため指定しない。
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ SYSTEM_PROMPT = (
     "個人を特定できる情報（氏名・電話番号・カード番号など）を回答に含めないでください。"
 )
 
-DEFAULT_MAX_TOKENS = 1024
+# Claude Haiku 5.5 は既定で思考（adaptive thinking）が有効なため、思考分を含めた出力上限とする
+DEFAULT_MAX_TOKENS = 2048
 TRUNCATED_NOTICE = "\n\n（回答が長いため途中で終了しました。質問を分けて再度お尋ねください。）"
 
 
@@ -50,7 +52,7 @@ def generate_reply(
         modelId=model_id,
         system=[{"text": SYSTEM_PROMPT}],
         messages=messages,
-        inferenceConfig={"maxTokens": max_tokens, "temperature": 0.2},
+        inferenceConfig={"maxTokens": max_tokens},
     )
     content = response.get("output", {}).get("message", {}).get("content", [])
     reply = "".join(str(block.get("text", "")) for block in content if "text" in block)

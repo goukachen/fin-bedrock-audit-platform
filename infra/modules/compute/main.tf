@@ -269,11 +269,26 @@ data "aws_iam_policy_document" "chat" {
     resources = [var.chat_table_arn]
   }
 
+  # 推論プロファイル自体の呼び出し権限
   statement {
-    sid       = "InvokeDefaultModel"
+    sid       = "InvokeDefaultInferenceProfile"
     effect    = "Allow"
     actions   = ["bedrock:InvokeModel"]
-    resources = [var.bedrock_model_arn]
+    resources = [var.bedrock_inference_profile_arn]
+  }
+
+  # ルーティング先基盤モデルの呼び出し権限（当該推論プロファイル経由の呼び出しに限定し、基盤モデルの直接呼び出しは不可）
+  statement {
+    sid       = "InvokeFoundationModelsViaProfileOnly"
+    effect    = "Allow"
+    actions   = ["bedrock:InvokeModel"]
+    resources = var.bedrock_foundation_model_arns
+
+    condition {
+      test     = "StringEquals"
+      variable = "bedrock:InferenceProfileArn"
+      values   = [var.bedrock_inference_profile_arn]
+    }
   }
 
   statement {

@@ -41,9 +41,9 @@ variable "enable_private_endpoints" {
 }
 
 variable "bedrock_model_id" {
-  description = "会話 API が使用する低単価 Bedrock 基盤モデル ID"
+  description = "会話 API が使用する低単価 Bedrock 推論プロファイル ID（jp. 接頭辞により推論を日本国内リージョンに限定）"
   type        = string
-  default     = "anthropic.claude-3-haiku-20240307-v1:0"
+  default     = "jp.anthropic.claude-haiku-5-5"
 }
 
 variable "enable_password_auth_flow" {

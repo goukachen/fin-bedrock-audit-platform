@@ -46,18 +46,18 @@ MAX_LIST_LIMIT = 100
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 
 # タイムアウト予算（Lambda 29 秒・API Gateway 統合上限 30 秒以内に日本語エラーを返却するため）
-# - ApplyGuardrail：接続 2 秒 + 読取 5 秒、再試行なし → 最大 7 秒 × 2 回（入力・出力）= 14 秒
-# - Converse     ：接続 2 秒 + 読取 12 秒、再試行なし → 最大 14 秒
-# - 合計最大 28 秒（DynamoDB は Gateway Endpoint 経由の低遅延通信のため別設定で短く抑える）
+# - ApplyGuardrail：接続 2 秒 + 読取 3 秒、再試行なし → 最大 5 秒 × 2 回（入力・出力）= 10 秒
+# - Converse     ：接続 2 秒 + 読取 15 秒、再試行なし → 最大 17 秒（思考トークン生成分を考慮）
+# - Bedrock 呼び出し合計最大 27 秒（DynamoDB は Gateway Endpoint 経由で通常数十ミリ秒）
 # Interface Endpoint 無効時（デモ時以外）は接続タイムアウト 2 秒で即座に 503 を返却する
 _GUARDRAIL_CLIENT_CONFIG = Config(
     connect_timeout=2,
-    read_timeout=5,
+    read_timeout=3,
     retries={"mode": "standard", "total_max_attempts": 1},
 )
 _CONVERSE_CLIENT_CONFIG = Config(
     connect_timeout=2,
-    read_timeout=12,
+    read_timeout=15,
     retries={"mode": "standard", "total_max_attempts": 1},
 )
 _SUPPORT_CLIENT_CONFIG = Config(
