@@ -44,6 +44,17 @@ variable "content_filter_strength" {
   }
 }
 
+variable "misconduct_input_filter_strength" {
+  description = "不正行為（MISCONDUCT）フィルターの入力側検知強度（AML・不正調査に関する正当な質問の誤遮断を避けるため既定は LOW。犯罪手口の指南は拒否トピックで遮断）"
+  type        = string
+  default     = "LOW"
+
+  validation {
+    condition     = contains(["LOW", "MEDIUM", "HIGH"], var.misconduct_input_filter_strength)
+    error_message = "misconduct_input_filter_strength は無効化防止のため LOW / MEDIUM / HIGH のいずれかを指定してください。"
+  }
+}
+
 variable "pii_anonymize_entity_types" {
   description = "検知時にマスキング（ANONYMIZE）する PII エンティティ種別の一覧"
   type        = list(string)

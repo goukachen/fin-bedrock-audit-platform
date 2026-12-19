@@ -114,4 +114,5 @@ Phase 3 のコード実装は完了。人手承認のうえで `dev` 環境の `
   - 同検証の追加調査（ApplyGuardrail の INPUT / OUTPUT 比較）で、日本語の氏名・電話番号は OUTPUT 評価では正しく検出・マスキングされる一方、INPUT 評価では ANONYMIZE 系の PII が評価対象外となっていた（BLOCK 系のみ評価）ことを確認した。原因は言語ではなく入出力別アクション未指定によるものであり、AWS プロバイダーを 6.x へ更新したうえで全 PII 種別・正規表現に `input_action` / `output_action` を明示した。
   - 日本語のプロンプトインジェクションは Classic 階層の PROMPT_ATTACK フィルターでは検知されなかったため、コンテンツフィルターを多言語対応の Standard 階層（`tier_config`）へ移行した。Standard 階層はクロスリージョン評価が前提のため Guardrail プロファイル `apac.guardrail.v1:0` を指定しており、評価処理は日本国外の APAC リージョン（ソウル・ムンバイ・シンガポール・シドニー）で行われる場合がある。IAM の `bedrock:ApplyGuardrail` は Guardrail 本体と全ルーティング先のプロファイル ARN に限定する。
   - Guardrail 本体の変更時は `replace_triggered_by` により固定バージョンを再発行し、Lambda の `GUARDRAIL_VERSION` も追従させる（旧バージョンを参照し続ける事故の防止）。
+  - Standard 階層では MISCONDUCT フィルター（入力 MEDIUM）が「短期間に高額の入出金が繰り返される口座の扱い」など正当な AML 質問を誤遮断したため、入力側のみ LOW へ緩和し、犯罪手口の指南は拒否トピック（`money-laundering-instructions` / `financial-fraud-instructions`）で意図ベースに遮断する構成とした。モデル応答側の MISCONDUCT は MEDIUM を維持し、拒否トピック該当時も SNS アラートを発報する。
   - 入力側の ANONYMIZE は ApplyGuardrail（`source = INPUT`）の出力テキストを明示的に採用することで、モデル入力・会話履歴の双方へ確実に反映する設計とした。
