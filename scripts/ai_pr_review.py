@@ -21,6 +21,9 @@ DEFAULT_LLM_API_URL = (
     "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
 )
 DEFAULT_LLM_MODEL = "qwen4-max"
+# 推論（思考）モデルは推論過程も出力トークン上限を消費するため、十分な余裕を確保する
+DEFAULT_LLM_MAX_TOKENS = 8192
+DEFAULT_LLM_TIMEOUT_SECONDS = 300
 COMMENT_MARKER = "<!-- ai-pr-review-marker -->"
 MAX_DIFF_CHARS = 24000
 IGNORED_FILENAMES = frozenset({"uv.lock", "package-lock.json", "poetry.lock"})
@@ -199,35 +202,122 @@ def build_diff_prompt(
     return "".join(chunks), skipped
 
 
-def request_ai_review(
-    prompt: str, api_url: str, model: str, api_key: str
+def _extract_text(content: Any) -> str:
+    """message.content（文字列・None・パーツ配列のいずれか）から本文テキストを取り出す。"""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = [
+            str(part.get("text", "")) if isinstance(part, dict) else str(part)
+            for part in content
+        ]
+        return "".join(parts).strip()
+    return str(content).strip()
+
+
+def _parse_bool_env(raw: str | None) -> bool | None:
+    """真偽値の環境変数を解釈する。未設定・空文字・解釈不能な値は None を返す。"""
+    if raw is None:
+        return None
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    return None
+
+
+def _parse_positive_int_env(raw: str | None, default: int) -> int:
+    """正の整数の環境変数を解釈する。不正値の場合は既定値を返す。"""
+    try:
+        value = int((raw or "").strip())
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def _build_empty_content_error(
+    choice: dict[str, Any], usage: Any, max_tokens: int
 ) -> str:
-    """OpenAI 互換 Chat Completions API へレビュー生成を依頼し、本文を返す。"""
-    payload = {
+    """応答本文が空の場合に、原因調査用の診断情報を含むエラーメッセージを組み立てる。"""
+    message = choice.get("message") or {}
+    finish_reason = choice.get("finish_reason")
+    reasoning_text = _extract_text(message.get("reasoning_content"))
+    details = [
+        f"finish_reason={finish_reason!r}",
+        f"max_tokens={max_tokens}",
+        f"reasoning_content 文字数={len(reasoning_text)}",
+    ]
+    if usage:
+        details.append(f"usage={json.dumps(usage, ensure_ascii=False)}")
+
+    hint = ""
+    if finish_reason == "length":
+        hint = (
+            " 出力トークン上限に到達しました。推論（思考）モデルでは推論過程が"
+            "上限を消費し本文が生成されない場合があります。"
+            "LLM_MAX_TOKENS の引き上げ、または LLM_ENABLE_THINKING=false の"
+            "設定（プロバイダーが対応している場合）を検討してください。"
+        )
+    return f"LLM API の応答本文が空です（{', '.join(details)}）。{hint}"
+
+
+def request_ai_review(
+    prompt: str,
+    api_url: str,
+    model: str,
+    api_key: str,
+    max_tokens: int = DEFAULT_LLM_MAX_TOKENS,
+    enable_thinking: bool | None = None,
+    timeout: int = DEFAULT_LLM_TIMEOUT_SECONDS,
+) -> str:
+    """OpenAI 互換 Chat Completions API へレビュー生成を依頼し、本文を返す。
+
+    enable_thinking が None 以外の場合のみ、DashScope 等が解釈する
+    `enable_thinking` パラメータをリクエストに付与する。
+    """
+    payload: dict[str, Any] = {
         "model": model,
         "temperature": 0.2,
-        "max_tokens": 1800,
+        "max_tokens": max_tokens,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
         ],
     }
+    if enable_thinking is not None:
+        payload["enable_thinking"] = enable_thinking
+
     response = _http_json(
         api_url,
         token=api_key,
         method="POST",
         payload=payload,
         extra_headers={"Accept": "application/json"},
-        timeout=90,
+        timeout=timeout,
     )
     choices = response.get("choices") or []
     if not choices:
         raise RuntimeError(
             "LLM API から有効な応答（choices）を取得できませんでした。"
         )
-    content = str(choices[0].get("message", {}).get("content", "")).strip()
+    choice = choices[0]
+    usage = response.get("usage")
+    print(
+        f"LLM 応答受信: finish_reason={choice.get('finish_reason')!r}, "
+        f"usage={json.dumps(usage, ensure_ascii=False) if usage else 'なし'}"
+    )
+
+    content = _extract_text((choice.get("message") or {}).get("content"))
     if not content:
-        raise RuntimeError("LLM API の応答本文が空です。")
+        raise RuntimeError(_build_empty_content_error(choice, usage, max_tokens))
+    if choice.get("finish_reason") == "length":
+        content += (
+            "\n\n> ※ 出力トークン上限に到達したため、"
+            "レポートが途中で打ち切られている可能性があります。"
+        )
     return content
 
 
@@ -328,6 +418,13 @@ def main() -> int:
         api_url=llm_api_url,
         model=llm_model,
         api_key=llm_api_key,
+        max_tokens=_parse_positive_int_env(
+            os.environ.get("LLM_MAX_TOKENS"), DEFAULT_LLM_MAX_TOKENS
+        ),
+        enable_thinking=_parse_bool_env(os.environ.get("LLM_ENABLE_THINKING")),
+        timeout=_parse_positive_int_env(
+            os.environ.get("LLM_TIMEOUT_SECONDS"), DEFAULT_LLM_TIMEOUT_SECONDS
+        ),
     )
     comment_body = format_comment_body(
         review_markdown=review_text,
