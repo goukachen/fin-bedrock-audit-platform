@@ -28,6 +28,7 @@ class GuardrailResult:
 
 
 _UNSPECIFIED_CATEGORY = "UNSPECIFIED"
+_DENIED_TOPIC_TYPE = "DENY"
 
 
 class GuardrailResponseError(RuntimeError):
@@ -37,13 +38,17 @@ class GuardrailResponseError(RuntimeError):
 def _collect_blocked_categories(node: Any, found: list[str]) -> None:
     """評価結果（assessments）を再帰的に走査し、BLOCKED 判定となった検知種別名を収集する。
 
+    拒否トピック（topicPolicy.topics）は type が一律 DENY のため、トピック名を採用する。
     カスタム単語一致（wordPolicy.customWords）など type / name を持たない遮断結果も
     検知漏れとしないよう、ラベル不明の場合は UNSPECIFIED として記録する。
     検知値（match）は個人情報を含み得るため収集しない。
     """
     if isinstance(node, dict):
         if node.get("action") == _BLOCKED:
-            label = str(node.get("type") or node.get("name") or _UNSPECIFIED_CATEGORY)
+            if node.get("type") == _DENIED_TOPIC_TYPE and node.get("name"):
+                label = str(node["name"])
+            else:
+                label = str(node.get("type") or node.get("name") or _UNSPECIFIED_CATEGORY)
             if label not in found:
                 found.append(label)
         for value in node.values():
