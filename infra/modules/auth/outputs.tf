@@ -15,5 +15,5 @@ output "user_pool_client_id" {
 
 output "issuer_url" {
   description = "JWT 発行者（issuer）URL（API Gateway JWT オーソライザーの検証対象）"
-  value       = "https://cognito-idp.${data.aws_region.current.name}.amazonaws.com/${aws_cognito_user_pool.this.id}"
+  value       = "https://cognito-idp.${data.aws_region.current.region}.amazonaws.com/${aws_cognito_user_pool.this.id}"
 }

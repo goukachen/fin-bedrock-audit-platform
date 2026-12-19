@@ -59,7 +59,7 @@ resource "aws_route_table_association" "private" {
 # 無料の S3 Gateway VPC Endpoint（データ転送コストおよび NAT 課金を回避）
 resource "aws_vpc_endpoint" "s3" {
   vpc_id            = aws_vpc.this.id
-  service_name      = "com.amazonaws.${data.aws_region.current.name}.s3"
+  service_name      = "com.amazonaws.${data.aws_region.current.region}.s3"
   vpc_endpoint_type = "Gateway"
   route_table_ids   = [aws_route_table.private.id]
 
@@ -71,7 +71,7 @@ resource "aws_vpc_endpoint" "s3" {
 # 無料の DynamoDB Gateway VPC Endpoint（VPC 内 Lambda から会話履歴テーブルへ NAT を経由せず到達）
 resource "aws_vpc_endpoint" "dynamodb" {
   vpc_id            = aws_vpc.this.id
-  service_name      = "com.amazonaws.${data.aws_region.current.name}.dynamodb"
+  service_name      = "com.amazonaws.${data.aws_region.current.region}.dynamodb"
   vpc_endpoint_type = "Gateway"
   route_table_ids   = [aws_route_table.private.id]
 
@@ -110,7 +110,7 @@ resource "aws_vpc_endpoint" "interface" {
   for_each = var.enable_private_endpoints ? toset(var.interface_endpoint_services) : toset([])
 
   vpc_id              = aws_vpc.this.id
-  service_name        = "com.amazonaws.${data.aws_region.current.name}.${each.value}"
+  service_name        = "com.amazonaws.${data.aws_region.current.region}.${each.value}"
   vpc_endpoint_type   = "Interface"
   subnet_ids          = slice(aws_subnet.private[*].id, 0, min(var.interface_endpoint_az_count, length(aws_subnet.private)))
   security_group_ids  = [aws_security_group.interface_endpoints[0].id]
