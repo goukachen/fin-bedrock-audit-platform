@@ -86,7 +86,7 @@ fin-bedrock-audit-platform/
 ### Phase 3（Day 7-9）｜`feat/phase3-bedrock-athena` `[実装済み・未検証]`
 - [x] **3A**：`infra/modules/bedrock`・`analytics`・`chat_history`（Guardrails PII・インジェクション防御、Glue・Athena スキャン上限、マルチユーザー会話履歴用 DynamoDB `pk/sk`・30日 TTL）※ モジュール単体の `terraform validate`・ローカルゲート・独立レビュー（`APPROVE`）済み、実環境での `plan` / `apply` は未実施
 - [x] **3B**：`infra/modules/network`（DynamoDB Gateway Endpoint・Bedrock Runtime / SNS Interface Endpoint 1 AZ 切替）・`compute`（VPC 内 Lambda 2 関数、対象 ARN 限定の最小権限 IAM）・`auth`（Cognito）・`api`（HTTP API・JWT オーソライザー）・`infra/envs/dev` 全モジュール統合 ※ `terraform validate`・ローカルゲート・独立レビュー済み、実環境での `plan` / `apply` は未実施
-- [ ] **3C**：`src/chat_api/` 新規実装・単体テスト（Haiku / Nova Lite 連携、JWT クレーム `sub` 抽出によるマルチユーザー会話履歴読み書き・Guardrails ブロック分岐・Interface Endpoint 無効時のタイムアウト処理の Mock 検証）
+- [x] **3C**：`src/chat_api/` 新規実装・単体テスト（Converse API による Haiku / Nova Lite 共通呼び出し、ApplyGuardrail による入出力の二段検査、JWT クレーム `sub` 抽出によるマルチユーザー会話履歴読み書き、Guardrails 遮断時の非保存・SNS 日本語アラート、Interface Endpoint 無効時の 503 応答を moto / unittest.mock で検証）※ ローカルゲート・独立レビュー済み、実環境での動作確認は未実施
 
 ### Phase 4（Day 10-12）｜`feat/phase4-dbt-cicd` `[ドラフト]`
 - [ ] **4A**：`dbt_project/`（`staging` → `marts` 日次コンプライアンス集計、日本語 `schema.yml`、DuckDB ローカル `dbt test`）
@@ -99,13 +99,15 @@ fin-bedrock-audit-platform/
 
 ## 6. Next Step
 
-`feat/phase3-bedrock-athena` ブランチ上で、マイクロステップ **3C**（`src/chat_api/` の会話 API Lambda 実装および Mock 単体テスト）へ進む。
+Phase 3 のコード実装は完了。人手承認のうえで `dev` 環境の `terraform plan` / `apply` による実環境検証を行うか、`feat/phase4-dbt-cicd` ブランチで Phase 4（4A：dbt）へ進む。
 
 - **申し送り事項**：
-  - 会話 API Lambda のハンドラは `chat_api.handler.lambda_handler`（環境変数 `CHAT_TABLE_NAME`・`TTL_ATTRIBUTE_NAME`・`MESSAGE_RETENTION_DAYS`・`BEDROCK_MODEL_ID`・`GUARDRAIL_ID`・`GUARDRAIL_VERSION`・`ALERT_TOPIC_ARN`）とし、利用者識別子は `event.requestContext.authorizer.jwt.claims.sub` のみから取得する。
-  - Interface Endpoint 無効時は Bedrock・SNS への接続がタイムアウトするため、boto3 クライアントに短い `connect_timeout`（2〜3 秒）と再試行 1 回の `Config` を設定し、日本語エラーメッセージ付きの 503 応答を返却する。
+  - 会話 API は `POST /chat`（入力 Guardrail → 直近 10 件の履歴 → Converse → 出力 Guardrail → マスキング済みテキストのみ保存）と `GET /sessions/{session_id}/messages` の 2 ルート。遮断時は会話履歴へ保存せず、入力内容を含まない日本語アラートを SNS へ通知する。
+  - Guardrail が介入したにもかかわらず出力テキストが欠落している場合は、原文で処理を継続せず 500 を返却する（フェイルクローズ）。
+  - タイムアウト予算は ApplyGuardrail 最大 7 秒 × 2 回、Converse 最大 14 秒の合計 28 秒以内とし、Interface Endpoint 無効時は接続タイムアウト 2 秒で 503 を返却する。
+  - 実環境での初回検証時は、日本語本文に対する PII 検知（ANONYMIZE）精度、プロンプトインジェクション文の遮断可否、`$default` ステージを含む Lambda 呼び出し許可の `source_arn` を確認する。
   - 検証 Lambda は pyarrow を Lambda レイヤーから読み込むため、`validator_layer_arns`（arm64 版 AWS SDK for pandas マネージドレイヤー）を指定するまで raw バケットの S3 イベント通知は作成されない。
   - セキュリティグループおよび IAM ロールの `description` は AWS 仕様により ASCII 文字のみ受け付けるため英語表記とし、日本語の説明はコメントに記載する。
   - VPC 内 Lambda の ENI 解放待ちにより、`terraform destroy` 時のセキュリティグループ・サブネット削除に 20〜40 分程度を要する場合がある（5A の destroy 手順に記載する）。
   - `amazon.nova-lite-v1:0` を東京リージョンで利用する場合はクロスリージョン推論プロファイル（`apac.` 接頭辞）が必要となる可能性があるため、既定モデルは `anthropic.claude-3-haiku-20240307-v1:0` を維持する。
-  - Guardrails の ANONYMIZE が入力側に適用されるか、および日本語本文に対する PII 検知精度は、3C の Mock テストと実環境検証で確認する。
+  - 入力側の ANONYMIZE は ApplyGuardrail（`source = INPUT`）の出力テキストを明示的に採用することで、モデル入力・会話履歴の双方へ確実に反映する設計とした。
