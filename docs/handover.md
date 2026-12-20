@@ -99,14 +99,14 @@ fin-bedrock-audit-platform/
 ### Phase 5（Day 13-14）｜`feat/phase5-japanese-docs` `[検証済み]`
 - [x] **5A**：日本語ポートフォリオ文書（`README.md`・`docs/basic_design.md`・`docs/parameter_sheet.md`・中国語混入チェック・`terraform destroy` 手順整理）※ README は面接官向けに目的・アーキテクチャ・FinOps・セキュリティ・ローカル実行手順・CI・既知の制約を記載。基本設計書は 9.5 節に安全な削除手順（事前確認、`force_destroy` の state 反映、ENI 解放待ち、事後確認）を記載。パラメータシートは Terraform 変数を `variables.tf` / `infra/envs/dev/main.tf` から機械的に抽出し、AWS アカウント ID は `<AWS_ACCOUNT_ID>` とマスキング。中国語混入チェックはローカルゲートの 7 項目目として自動化し（cp932 で符号化できない CJK 統合漢字を検出）、単体テスト追加・独立レビュー（`APPROVE`）済み。PR #9 で必須チェック（`quality-gate` / `iac-scan`）の通過を確認し、main へマージ済み（AWS 環境の変更なし）
 
-### Phase 6（追加）｜`feat/phase6-dbt-athena` `[実装済み・未検証]`
-- [x] **6A**：dbt-athena 対応（Glue テーブル `quarantine_transactions`・`raw_transactions`、dbt 出力用 Glue データベース `<prefix>_staging` / `<prefix>_marts`、Athena 結果バケットのライフサイクルを `query-results/` 7 日・`dbt/` 30 日に分割、dbt の `athena` ターゲット、DuckDB / Athena 差異を吸収するディスパッチマクロ `macros/cross_db.sql`）※ 独立レビュー（infra・dbt とも `APPROVE`）後、2026-12-21 に dev 環境へ apply（5 追加・3 変更・0 削除。S3 イベント通知の作成と検証 Lambda へのレイヤー付与、未反映だった Lambda パッケージの更新を含む）。模擬 CSV を raw バケットへ配置して検証 Lambda の自動起動（正常 90 件・隔離 10 件）を確認し、`dbt build --target athena` が PASS=26 で通過。初回実行で判明した Athena 固有の問題（ビューにタイムゾーン付き timestamp 列を保持できない、timestamp への cast が UTC 換算になり深夜帯判定がずれる）を修正し、回帰テスト `assert_jst_wall_clock_preserved` を追加（独立レビュー `APPROVE`）。修正後、Athena と DuckDB の集計結果（フラグ付き 50 件・深夜帯 22 件）の一致を確認。PR の必須チェック通過を確認後にマージする
+### Phase 6（追加）｜`feat/phase6-dbt-athena` `[検証済み]`
+- [x] **6A**：dbt-athena 対応（Glue テーブル `quarantine_transactions`・`raw_transactions`、dbt 出力用 Glue データベース `<prefix>_staging` / `<prefix>_marts`、Athena 結果バケットのライフサイクルを `query-results/` 7 日・`dbt/` 30 日に分割、dbt の `athena` ターゲット、DuckDB / Athena 差異を吸収するディスパッチマクロ `macros/cross_db.sql`）※ 独立レビュー（infra・dbt とも `APPROVE`）後、2026-12-21 に dev 環境へ apply（5 追加・3 変更・0 削除。S3 イベント通知の作成と検証 Lambda へのレイヤー付与、未反映だった Lambda パッケージの更新を含む）。模擬 CSV を raw バケットへ配置して検証 Lambda の自動起動（正常 90 件・隔離 10 件）を確認し、`dbt build --target athena` が PASS=26 で通過。初回実行で判明した Athena 固有の問題（ビューにタイムゾーン付き timestamp 列を保持できない、timestamp への cast が UTC 換算になり深夜帯判定がずれる）を修正し、回帰テスト `assert_jst_wall_clock_preserved` を追加（独立レビュー `APPROVE`）。修正後、Athena と DuckDB の集計結果（フラグ付き 50 件・深夜帯 22 件）の一致を確認。AI 品質レビューの指摘を受け、Athena 結果バケット未指定時の即時エラー化、正規表現パターンのエスケープ、回帰テストの検証対象 0 件時の失敗化を追加し、パーティション射影の上限を `NOW+1DAYS` へ拡張（0 追加・2 変更・0 削除で apply 済み、Athena のデータテスト 21 件通過）。PR #11 で必須チェック（`quality-gate` / `iac-scan`）の通過を確認し、main へマージ済み
 
 ---
 
 ## 6. Next Step
 
-Phase 1〜5 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A：PR #9）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。2 週間の開発計画の範囲は完了しており、追加の Phase 6（dbt-athena）は `feat/phase6-dbt-athena` の PR で必須チェックの通過を確認してマージする。残作業は次のとおり。
+Phase 1〜6 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A：PR #9・#10、6A：PR #11）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。2 週間の開発計画と追加の Phase 6（dbt-athena）は完了しており、残作業は次のとおり。
 
 1. Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply し、エンドツーエンド検証を再実施する。
 2. ポートフォリオの公開終了時、または長期間利用しない場合は、`docs/basic_design.md` 9.5 節の手順で `terraform destroy` を実施する（実行前に変更内容・費用の確認と承認を得る）。
