@@ -27,8 +27,8 @@ fin_bedrock_audit:
       # スキャン量上限付きのワークグループ（クエリ結果の出力先・暗号化はワークグループ設定で強制）
       work_group: "{{ env_var('DBT_ATHENA_WORKGROUP', 'fin-bedrock-audit-dev-workgroup') }}"
       # バケット名は AWS アカウント ID を含むため、リポジトリに記載せず環境変数で指定する
-      s3_staging_dir: "s3://{{ env_var('DBT_ATHENA_RESULTS_BUCKET', 'set-dbt-athena-results-bucket') }}/query-results/"
-      s3_data_dir: "s3://{{ env_var('DBT_ATHENA_RESULTS_BUCKET', 'set-dbt-athena-results-bucket') }}/dbt/"
+      s3_staging_dir: "s3://{{ env_var('DBT_ATHENA_RESULTS_BUCKET') }}/query-results/"
+      s3_data_dir: "s3://{{ env_var('DBT_ATHENA_RESULTS_BUCKET') }}/dbt/"
       # テーブルデータを <s3_data_dir>/<schema>/<table>/ に配置する（再作成時は旧データを削除して置き換える）
       s3_data_naming: schema_table
       threads: 4

@@ -66,11 +66,11 @@
 {%- endmacro %}
 
 {% macro default__regexp_contains(expr, pattern) -%}
-    regexp_matches({{ expr }}, '{{ pattern }}')
+    regexp_matches({{ expr }}, '{{ pattern | replace("'", "''") }}')
 {%- endmacro %}
 
 {% macro athena__regexp_contains(expr, pattern) -%}
-    regexp_like({{ expr }}, '{{ pattern }}')
+    regexp_like({{ expr }}, '{{ pattern | replace("'", "''") }}')
 {%- endmacro %}
 
 {#
