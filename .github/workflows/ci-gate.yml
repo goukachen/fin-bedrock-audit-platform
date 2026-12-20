@@ -91,7 +91,7 @@ jobs:
         with:
           scan-type: config
           scan-ref: infra
-          severity: HIGH,CRITICAL
+          severity: MEDIUM,HIGH,CRITICAL
           exit-code: "1"
           trivyignores: .trivyignore
           version: v0.77.0
