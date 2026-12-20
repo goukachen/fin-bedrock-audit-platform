@@ -1,0 +1,97 @@
+name: CI Quality Gate
+
+# main 向け Pull Request で、ローカル事前レビューゲートと同一の検査を実行する。
+# 本ワークフローのジョブは main のブランチ保護で「必須ステータスチェック」として指定し、
+# 失敗時は自動マージ（利用者が PR ごとに手動で有効化）を含むすべてのマージを阻止する。
+# 必須チェックはドキュメントのみの PR でも結果を報告する必要があるため、paths フィルタは設定しない。
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# 同一ブランチへの連続プッシュ時は古い実行をキャンセルし、CI 消費を抑制する
+concurrency:
+  group: ci-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  quality-gate:
+    # ブランチ保護の必須チェック名として参照されるため、検査内容を変更しても名称は変更しないこと
+    # 検査内容：認証情報・FinOps・terraform fmt・ruff・pytest・dbt build・terraform validate
+    name: quality-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # サードパーティ Action はタグ改ざんによるサプライチェーン攻撃を避けるためコミット SHA で固定する
+      - name: リポジトリをチェックアウト
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: uv をセットアップ
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Terraform をセットアップ
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.17.2"
+          terraform_wrapper: false
+
+      - name: Python 依存関係（開発用・dbt）をインストール
+        run: uv sync --group dbt --locked
+
+      # 認証情報スキャン・FinOps 禁止リソース・terraform fmt・ruff・pytest・dbt build の 6 項目
+      - name: ローカル事前レビューゲートを実行
+        run: uv run python scripts/pre_review_check.py
+
+      # バックエンドを初期化せず（state・AWS 認証情報なし）に構文と参照整合性のみを検証する
+      - name: Terraform 構文検証（dev 環境ルートモジュール）
+        working-directory: infra/envs/dev
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+
+  iac-scan:
+    # ブランチ保護の必須チェック名として参照されるため、検査内容を変更しても名称は変更しないこと
+    # 検査内容：TFLint（Terraform 推奨ルール・AWS ルールセット）・Trivy（IaC 設定ミス検査、旧 tfsec）
+    name: iac-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: リポジトリをチェックアウト
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: TFLint をセットアップ
+        uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: v0.66.0
+
+      # ルート設定（.tflint.hcl）を infra/ 配下の各ディレクトリ（環境ルート・各モジュール）へ再帰的に適用する。
+      # terraform init を行わない環境でもモジュール単体を確実に検査するため --recursive を使用する
+      - name: TFLint を実行
+        env:
+          # プラグイン取得時の GitHub API レート制限を回避するため、読み取り専用の既定トークンを渡す
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tflint --init --config "$GITHUB_WORKSPACE/.tflint.hcl"
+          tflint --recursive --chdir infra --config "$GITHUB_WORKSPACE/.tflint.hcl" --format compact
+
+      # 重大度 MEDIUM 以上の設定ミスを検出した場合に失敗させる（IAM の過剰な権限付与など MEDIUM の検出も阻止するため）。
+      # FinOps 方針（カスタマー管理 KMS キー不使用など）に基づく意図的な例外は .trivyignore に理由付きで記載する
+      - name: Trivy で IaC 設定ミスを検査
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: infra
+          severity: MEDIUM,HIGH,CRITICAL
+          exit-code: "1"
+          trivyignores: .trivyignore
+          version: v0.77.0

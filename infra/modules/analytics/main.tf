@@ -118,6 +118,9 @@ resource "aws_glue_catalog_table" "transactions" {
 # Athena クエリ結果専用バケット（SSE-S3・パブリックアクセス完全遮断・短期自動削除）
 # ---------------------------------------------------------------------------
 
+# Trivy AWS-0090（バージョニング未有効）は意図的な例外：クエリ結果は再実行で再生成できる一時データであり、
+# ライフサイクルポリシーで短期削除するため旧バージョンを保持する必要がない
+#trivy:ignore:AWS-0090
 resource "aws_s3_bucket" "athena_results" {
   bucket        = local.results_bucket_name
   force_destroy = var.force_destroy
@@ -147,6 +150,8 @@ resource "aws_s3_bucket_public_access_block" "athena_results" {
 }
 
 # 無料の SSE-S3（AES256）を強制適用（カスタム KMS CMK は使用しない）
+# Trivy AWS-0132（CMK による暗号化）は、FinOps 方針（AGENTS.md：カスタム KMS CMK の作成禁止）に基づく意図的な例外
+#trivy:ignore:AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "athena_results" {
   bucket = aws_s3_bucket.athena_results.id
 

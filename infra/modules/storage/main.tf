@@ -51,6 +51,8 @@ resource "aws_s3_bucket_public_access_block" "layers" {
 }
 
 # 無料のサーバー側暗号化 SSE-S3（AES256）を強制適用（カスタム KMS CMK は使用しない）
+# Trivy AWS-0132（CMK による暗号化）は、FinOps 方針（AGENTS.md：カスタム KMS CMK の作成禁止）に基づく意図的な例外
+#trivy:ignore:AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "layers" {
   for_each = aws_s3_bucket.layers
 
@@ -64,6 +66,9 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "layers" {
 }
 
 # バージョニング設定（dev 環境ではコスト最小化のため既定で無効化）
+# Trivy AWS-0090（バージョニング未有効）は dev 環境の意図的な例外：旧バージョンの保持による継続課金を避けるため
+# enable_versioning 変数で制御し、本番相当の環境では true を指定して改ざん・誤削除からの復旧を担保する
+#trivy:ignore:AWS-0090
 resource "aws_s3_bucket_versioning" "layers" {
   for_each = aws_s3_bucket.layers
 
