@@ -44,7 +44,7 @@ Terraform による IaC で再現可能に構築し、常時課金リソース�
 | :--- | :--- |
 | IaC | Terraform（AWS プロバイダー 6.x）、TFLint、Trivy |
 | データ取込・検証 | AWS Lambda（Python 3.12・arm64）、Amazon S3、pyarrow |
-| 分析 | AWS Glue Data Catalog、Amazon Athena、dbt（ローカルは dbt-duckdb） |
+| 分析 | AWS Glue Data Catalog、Amazon Athena、dbt（ローカルは dbt-duckdb、AWS は dbt-athena） |
 | 生成 AI | Amazon Bedrock（Converse API）、Bedrock Guardrails（Standard 階層） |
 | API・認証 | Amazon API Gateway（HTTP API）、Amazon Cognito、Amazon DynamoDB |
 | 監視・通知 | AWS Budgets、Amazon CloudWatch Logs、Amazon SNS |
@@ -68,6 +68,7 @@ flowchart LR
         GLUE --> ATH["Athena Workgroup<br/>（スキャン上限 100 MiB）"]
         PROC -. "ローカル再現" .-> DBT["dbt-duckdb<br/>staging → marts"]
         QUA -. "ローカル再現" .-> DBT
+        ATH --> DBTA["dbt-athena<br/>同一モデルを Athena で実行"]
     end
 
     subgraph Chat["監査問い合わせ API"]
@@ -100,7 +101,7 @@ fin-bedrock-audit-platform/
 │   ├── lambda_validator/  # 取引 CSV の検証・隔離・Parquet 変換
 │   ├── chat_api/          # 会話 API（Guardrail 二段検査・会話履歴・SNS 通知）
 │   └── tests/             # moto / unittest.mock による完全オフライン単体テスト
-├── dbt_project/         # staging → marts 日次コンプライアンス集計（DuckDB でローカル検証）
+├── dbt_project/         # staging → marts 日次コンプライアンス集計（DuckDB でローカル検証・Athena で実行）
 ├── scripts/             # ローカル品質ゲート・模擬データ生成・ローカルデータレイク構築・dbt 実行ラッパー
 └── docs/                # 引き継ぎ書・基本設計書・パラメータシート
 ```
@@ -135,7 +136,16 @@ raw バケットに `daily_transactions_YYYYMMDD.csv` が配置されると S3 �
 | marts | `mart_transaction_risk_flags` | 取引単位のリスクフラグ（高額・深夜帯・頻回・個人情報混入疑い） |
 | marts | `mart_daily_compliance_summary` | 取込日単位の取込件数・正常件数・隔離件数・隔離率・フラグ件数 |
 
-データテスト 20 件（`not_null` / `unique` / `accepted_values`、独自の正値テスト、件数突合テスト `assert_daily_row_count_reconciliation`）により、「取込件数 = 正常件数 + 隔離件数」が取込日ごとに成立することを検査します。
+データテスト 21 件（`not_null` / `unique` / `accepted_values`、独自の正値テスト、件数突合テスト `assert_daily_row_count_reconciliation`、JST 変換の回帰テスト `assert_jst_wall_clock_preserved`）により、「取込件数 = 正常件数 + 隔離件数」が取込日ごとに成立することを検査します。
+
+同一のモデル・テストを 2 つの実行先で動かします。
+
+| target | アダプター | 入力 | 出力 |
+| :--- | :--- | :--- | :--- |
+| `local`（既定） | dbt-duckdb | `data/lake/` のローカルデータレイク | ローカル DuckDB ファイル |
+| `athena` | dbt-athena | Glue Data Catalog の `<prefix>_lakehouse` データベース（processed / quarantine / raw の各テーブル） | Glue データベース `<prefix>_staging` / `<prefix>_marts`（テーブルデータは Athena 結果バケットの `dbt/` 配下） |
+
+DuckDB と Athena（Trino）で関数名・型の扱いが異なる箇所は `dbt_project/macros/cross_db.sql` のディスパッチマクロで吸収しています（取込元ファイルパス、日付文字列の解析、タイムゾーン変換、正規表現一致など）。2026-12-21 の実機検証では、同一の模擬データに対して両者の集計結果（取込 100 件・正常 90 件・隔離 10 件・フラグ付き 50 件）が完全に一致しました。
 
 ### 3.3 監査問い合わせ API（会話 API Lambda）
 
@@ -159,7 +169,7 @@ raw バケットに `daily_transactions_YYYYMMDD.csv` が配置されると S3 �
 | 有料エンドポイントの切替 | Interface Endpoint は `enable_private_endpoints = false` が既定値。デモ時のみ有効化し、終了後に無効化する |
 | 従量課金の上限制御 | Athena は 1 クエリあたりスキャン量 100 MiB で打ち切り、API Gateway はルート単位でスロットリング（バースト 10・定常 5 リクエスト／秒） |
 | 無料の暗号化 | S3 は SSE-S3（AES256）、DynamoDB は AWS 所有キーによる既定暗号化 |
-| 保持期間の短縮 | CloudWatch Logs 3 日、S3 オブジェクト 30 日、Athena クエリ結果 7 日、会話履歴 30 日（TTL） |
+| 保持期間の短縮 | CloudWatch Logs 3 日、S3 オブジェクト 30 日、Athena クエリ結果 7 日、dbt-athena の出力データ 30 日、会話履歴 30 日（TTL） |
 | 低単価の構成 | Lambda は arm64、DynamoDB はオンデマンド、dev 環境は S3 バージョニング・PITR を無効化 |
 | 費用監視 | AWS Budgets 月額 $1.00（実績・予測が 80% を超過した時点で SNS 通知） |
 
@@ -254,6 +264,27 @@ terraform apply
 - 検証 Lambda は pyarrow を Lambda レイヤーから読み込むため、`validator_layer_arns` に arm64 版 AWS SDK for pandas マネージドレイヤーの ARN を指定するまで raw バケットの S3 イベント通知は作成されません。
 - 会話 API を実機で検証する場合のみ `enable_private_endpoints = true` で apply し、検証後は `false` に戻して再度 apply します。作成直後の 1〜2 分は接続がタイムアウトする場合があります。
 
+### Athena 上での dbt 実行
+
+dbt-athena は依存ライブラリの都合で Python 3.12 環境を使用するため、メインの仮想環境とは別に `.venv-athena` を作成します（Git 管理対象外）。AWS 認証情報はあらかじめ AWS CLI で設定しておきます。
+
+```powershell
+# Athena 用の仮想環境を作成（初回のみ）
+$env:UV_PROJECT_ENVIRONMENT = "$PWD/.venv-athena"
+uv sync --python 3.12 --group dbt --group athena
+
+# 模擬 CSV を raw バケットへ配置（検証 Lambda が自動起動し processed / quarantine へ出力）
+aws s3 cp data/mock/daily_transactions_20261208.csv "s3://$(terraform -chdir=infra/envs/dev output -raw raw_bucket_id)/"
+
+# Athena 結果バケットを指定し、Athena 上で dbt build を実行
+$env:DBT_ATHENA_RESULTS_BUCKET = terraform -chdir=infra/envs/dev output -raw athena_results_bucket_id
+uv run --python 3.12 --group dbt --group athena python scripts/run_dbt.py --skip-lake build --target athena
+```
+
+- 実行結果は Athena コンソール（ワークグループ `fin-bedrock-audit-dev-workgroup`）で `fin_bedrock_audit_dev_marts.mart_daily_compliance_summary` などを参照して確認できます。
+- 1 回の `dbt build` は約 30 クエリ・スキャン量数 KB で、費用は 1 セント未満です。
+- dbt の出力データは 30 日で自動削除されます。削除後もテーブル定義は残るため、再度参照する場合は `dbt build --target athena` で再生成してください。
+
 安全な削除手順（ENI 解放待ち、S3 バケットの強制削除の扱いなど）は [基本設計書「運用設計」](docs/basic_design.md#9-運用設計) に記載しています。
 
 ---
@@ -265,6 +296,8 @@ terraform apply
 - **誤遮断**：正当な監査質問のうち「なりすましによる口座開設を防ぐ本人確認の強化策」など一部が、金融詐欺の拒否トピックにより入力時に遮断されます（2026-12-19 実測：正当な質問 24/30 回許可、悪意ある質問 39/39 回遮断）。遮断率を優先した構成であり、本番運用では評価セットによる継続的な定義改訂が必要です。
 - **個人情報混入疑いの判定（dbt）**：半角数字の 4-4-4-4 桁カード番号形式と 070/080/090 の携帯電話番号形式のみを検知し、全角数字や他の桁構成は対象外です。リスクフラグの閾値は模擬データに合わせた検証用の値であり、業務基準ではありません。
 - **dev 環境のトレードオフ**：S3 バージョニング・DynamoDB PITR・VPC フローログ・SNS トピック暗号化を FinOps 方針により無効化しています。本番相当環境で有効化すべき項目は [基本設計書](docs/basic_design.md#7-iac-検査と-trivy-除外方針) に記載しています。
+- **dbt-athena のパーティション射影**：processed / quarantine テーブルの日付パーティション射影は UTC 基準の `NOW` を上限とするため、JST 0〜9 時に当日日付のファイルを取り込むと、当日分が Athena から一時的に参照できず件数突合テストが失敗します。
+- **dbt-athena の型制約**：Athena のビューはタイムゾーン付き timestamp 列を保持できないため、`stg_transactions.transacted_at` は Athena では UTC 換算のタイムゾーンなし timestamp として出力します。
 - **CI/CD**：CI は検査のみを行い、`terraform plan` / `apply` は実行しません（state がローカル管理のため）。
 - **削除所要時間**：VPC 内 Lambda の ENI 解放待ちにより、`terraform destroy` に 20〜40 分程度を要する場合があります。
 

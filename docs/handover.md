@@ -99,18 +99,24 @@ fin-bedrock-audit-platform/
 ### Phase 5（Day 13-14）｜`feat/phase5-japanese-docs` `[検証済み]`
 - [x] **5A**：日本語ポートフォリオ文書（`README.md`・`docs/basic_design.md`・`docs/parameter_sheet.md`・中国語混入チェック・`terraform destroy` 手順整理）※ README は面接官向けに目的・アーキテクチャ・FinOps・セキュリティ・ローカル実行手順・CI・既知の制約を記載。基本設計書は 9.5 節に安全な削除手順（事前確認、`force_destroy` の state 反映、ENI 解放待ち、事後確認）を記載。パラメータシートは Terraform 変数を `variables.tf` / `infra/envs/dev/main.tf` から機械的に抽出し、AWS アカウント ID は `<AWS_ACCOUNT_ID>` とマスキング。中国語混入チェックはローカルゲートの 7 項目目として自動化し（cp932 で符号化できない CJK 統合漢字を検出）、単体テスト追加・独立レビュー（`APPROVE`）済み。PR #9 で必須チェック（`quality-gate` / `iac-scan`）の通過を確認し、main へマージ済み（AWS 環境の変更なし）
 
+### Phase 6（追加）｜`feat/phase6-dbt-athena` `[実装済み・未検証]`
+- [x] **6A**：dbt-athena 対応（Glue テーブル `quarantine_transactions`・`raw_transactions`、dbt 出力用 Glue データベース `<prefix>_staging` / `<prefix>_marts`、Athena 結果バケットのライフサイクルを `query-results/` 7 日・`dbt/` 30 日に分割、dbt の `athena` ターゲット、DuckDB / Athena 差異を吸収するディスパッチマクロ `macros/cross_db.sql`）※ 独立レビュー（infra・dbt とも `APPROVE`）後、2026-12-21 に dev 環境へ apply（5 追加・3 変更・0 削除。S3 イベント通知の作成と検証 Lambda へのレイヤー付与、未反映だった Lambda パッケージの更新を含む）。模擬 CSV を raw バケットへ配置して検証 Lambda の自動起動（正常 90 件・隔離 10 件）を確認し、`dbt build --target athena` が PASS=26 で通過。初回実行で判明した Athena 固有の問題（ビューにタイムゾーン付き timestamp 列を保持できない、timestamp への cast が UTC 換算になり深夜帯判定がずれる）を修正し、回帰テスト `assert_jst_wall_clock_preserved` を追加（独立レビュー `APPROVE`）。修正後、Athena と DuckDB の集計結果（フラグ付き 50 件・深夜帯 22 件）の一致を確認。PR の必須チェック通過を確認後にマージする
+
 ---
 
 ## 6. Next Step
 
-Phase 1〜5 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A：PR #9）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。2 週間の開発計画の範囲は完了しており、残作業は次のとおり。
+Phase 1〜5 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A：PR #9）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。2 週間の開発計画の範囲は完了しており、追加の Phase 6（dbt-athena）は `feat/phase6-dbt-athena` の PR で必須チェックの通過を確認してマージする。残作業は次のとおり。
 
-1. Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply し、エンドツーエンド検証を再実施する（未反映の Lambda パッケージ変更も同時に反映される）。
+1. Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply し、エンドツーエンド検証を再実施する。
 2. ポートフォリオの公開終了時、または長期間利用しない場合は、`docs/basic_design.md` 9.5 節の手順で `terraform destroy` を実施する（実行前に変更内容・費用の確認と承認を得る）。
 3. 開発完了時に、`AGENTS.md` の「開発期臨時例外」（`feat/*` ブランチへの確認なしプッシュ）を利用者が削除する。
 4. 改善候補（リモートバックエンド・GitHub OIDC、SNS トピックの分割、本番相当環境の追加）は `docs/basic_design.md` 10.2 節を参照。
 
 - **申し送り事項**：
+  - 【dbt-athena（Phase 6）】Athena での実行はリポジトリ直下で、環境変数 `DBT_ATHENA_RESULTS_BUCKET`（`terraform -chdir=infra/envs/dev output -raw athena_results_bucket_id`）を設定し、`UV_PROJECT_ENVIRONMENT` に `.venv-athena` の絶対パスを指定して `uv run --python 3.12 --group dbt --group athena python scripts/run_dbt.py --skip-lake build --target athena` を実行する。dbt-athena の依存ライブラリ mmh3 が Python 3.14 用ホイールを提供しないため、メインの仮想環境とは分離している（CI では `athena` グループを導入しない）。
+  - 【dbt-athena の注意点】DuckDB と Athena で挙動が異なる関数・型は必ず `macros/cross_db.sql` のマクロ経由で記述すること。Athena ではタイムゾーン付き timestamp を timestamp へ cast すると UTC 換算になる。processed / quarantine テーブルのパーティション射影の上限 `NOW` は UTC 基準のため、JST 0〜9 時に当日日付のファイルを取り込むと当日分が一時的に参照できない（改善候補：`NOW+1DAYS`）。`dbt/` 配下のデータは 30 日で削除されるがテーブル定義は残るため、期限後は再度 `dbt build --target athena` を実行する。OpenCSVSerde は空欄を NULL ではなく空文字として返す。
+  - 【dev 環境の状態（2026-12-21 時点）】`terraform.tfvars`（Git 管理対象外）に `validator_layer_arns`（AWS SDK for pandas arm64 版マネージドレイヤー v33）を設定済みで、raw バケットへの `daily_transactions_*.csv` 配置により検証 Lambda が自動起動する。raw / processed / quarantine に 2026-12-08 分の模擬データ、Glue の `<prefix>_staging` / `<prefix>_marts` に dbt の出力が存在する（いずれも 30 日で自動削除）。
   - 【中国語混入チェック（Phase 5A）】ローカルゲートは 7 項目となり、7 項目目で README・docs・コード・IaC・dbt・CI 定義に含まれる「cp932（JIS X 0208 および Windows-31J 拡張）で符号化できない CJK 統合漢字」を検出する。簡体字固有の字形は検出できるが、日本語と字形が共通する漢字は判別できないためレビューで補完する。`AGENTS.md` は開発者向け規約のため対象外。テストで簡体字を扱う場合はソースに直接記述せず Unicode エスケープで表現すること。
   - 【CI 品質ゲート（Phase 4B）】必須チェック名は `quality-gate` と `iac-scan` で、ブランチ保護が名称で参照するためジョブ名を変更しないこと。必須チェックはドキュメントのみの PR でも結果を報告する必要があるため、`paths` フィルタを設定しない。`.terraform.lock.hcl` は未コミットのため、CI の `terraform init` は制約範囲内の最新プロバイダーを取得する（validate 用途として許容）。
   - 【Trivy の除外方針】除外は `.trivyignore` の一括指定ではなく、該当リソース直前のインラインコメント（`#trivy:ignore:<チェック ID>`）に理由を併記して行う。現在の除外は AWS-0132（SSE-S3・CMK 不使用）、AWS-0095（Budgets 発行のため SNS トピック非暗号化）、AWS-0090（S3 バージョニング）、AWS-0024（DynamoDB PITR）、AWS-0178（VPC フローログ）の 5 種で、いずれも FinOps 方針に基づく dev 環境の意図的なトレードオフである。S3 パブリックアクセス遮断の欠落、IAM のワイルドカード権限、セキュリティグループの 0.0.0.0/0 インバウンドは除外禁止とする。
@@ -120,7 +126,7 @@ Phase 1〜5 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A�
   - 【dbt（Phase 4A）】実行はリポジトリ直下で `uv run --group dbt python scripts/run_dbt.py`（既定は `dbt build`、任意のサブコマンドを指定可）。本ラッパーはローカルデータレイク（`data/lake/`）を再構築したうえで、子プロセスに `PYTHONUTF8=1` を設定して dbt を起動する。dbt は設定ファイルを OS 既定の文字コードで読み込むため、Windows（cp932 / cp936）で dbt を直接実行する場合は事前に `$env:PYTHONUTF8 = "1"` を設定すること。
   - 【dbt の判定閾値】高額取引（30 万円以上）・深夜帯（JST 0〜5 時）・頻回取引（同一口座 1 日 3 件以上）は `dbt_project.yml` の vars で管理する。高額取引の閾値は模擬データの金額分布（1,000〜500,000 円）に合わせた検証用の値であり、業務基準ではない。フラグは要確認取引の抽出を目的とし、不正の確定を意味しない。個人情報混入疑いは半角数字の 4-4-4-4 桁カード番号形式と 070/080/090 の携帯電話番号形式のみを検知し、全角数字や他の桁構成は対象外（既知の制約）。
   - 【件数突合】隔離データは金額・リスク集計から除外されるため、`assert_daily_row_count_reconciliation` で「取込件数 = 正常件数 + 隔離件数」を取込日ごとに検査する。取込元に存在しない日付や `dt=unknown` のデータは日次集計表には現れないが、本テストと staging の not_null テストで検知される。
-  - 【未反映のコード変更】出力キー生成関数を `src/lambda_validator/keys.py` へ切り出したため、Lambda パッケージのハッシュが変わっている（処理内容は同一）。検証 Lambda と会話 API Lambda は同一パッケージを共有するため、次回の dev 環境 apply で両関数が更新される。
+  - 【Lambda パッケージ】出力キー生成関数を `src/lambda_validator/keys.py` へ切り出した変更は、Phase 6 の apply（2026-12-21）で検証 Lambda・会話 API Lambda の両関数へ反映済み。
   - 会話 API は `POST /chat`（入力 Guardrail → 直近 10 件の履歴 → Converse → 出力 Guardrail → マスキング済みテキストのみ保存）と `GET /sessions/{session_id}/messages` の 2 ルート。遮断時は会話履歴へ保存せず、入力内容を含まない日本語アラートを SNS へ通知する。
   - Guardrail が介入したにもかかわらず出力テキストが欠落している場合は、原文で処理を継続せず 500 を返却する（フェイルクローズ）。
   - タイムアウト予算は ApplyGuardrail 最大 5 秒 × 2 回、Converse 最大 17 秒の合計 27 秒以内とし、Interface Endpoint 無効時は接続タイムアウト 2 秒で 503 を返却する。
