@@ -17,6 +17,8 @@ jobs:
   ai-review:
     name: 日本語 AI 品質レビューレポート生成
     runs-on: ubuntu-latest
+    # LLM 呼び出しのタイムアウト上限（600 秒）に準備処理分の余裕を加え、ジョブ全体の実行時間に上限を設ける
+    timeout-minutes: 15
     # ドラフト PR および外部フォークからの PR（シークレット保護のため）は除外する
     if: >-
       !github.event.pull_request.draft &&
@@ -39,4 +41,8 @@ jobs:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_API_URL: ${{ vars.LLM_API_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions' }}
           LLM_MODEL: ${{ vars.LLM_MODEL || 'qwen4-max' }}
+          # 任意設定：未設定時はスクリプト側の既定値（8192 トークン／思考モード指定なし）を使用する
+          LLM_MAX_TOKENS: ${{ vars.LLM_MAX_TOKENS }}
+          LLM_ENABLE_THINKING: ${{ vars.LLM_ENABLE_THINKING }}
+          LLM_TIMEOUT_SECONDS: ${{ vars.LLM_TIMEOUT_SECONDS }}
         run: python scripts/ai_pr_review.py
