@@ -147,6 +147,8 @@ resource "aws_s3_bucket_public_access_block" "athena_results" {
 }
 
 # 無料の SSE-S3（AES256）を強制適用（カスタム KMS CMK は使用しない）
+# Trivy AWS-0132（CMK による暗号化）は、FinOps 方針（AGENTS.md：カスタム KMS CMK の作成禁止）に基づく意図的な例外
+#trivy:ignore:AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "athena_results" {
   bucket = aws_s3_bucket.athena_results.id
 

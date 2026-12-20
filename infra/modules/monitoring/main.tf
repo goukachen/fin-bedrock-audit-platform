@@ -15,6 +15,11 @@ locals {
 }
 
 # 予算アラートおよび監査異常通知用の SNS トピック（カスタム KMS CMK は不使用）
+# Trivy AWS-0095（トピック暗号化）は意図的な例外：AWS Budgets から暗号化トピックへ発行するには
+# キーポリシーで budgets.amazonaws.com を許可する必要があり、ポリシーを変更できない AWS 管理キー
+# （alias/aws/sns）では発行できない。CMK は FinOps 方針により作成しないため、暗号化を行わない。
+# 通知本文には入力内容・応答内容・認証情報を含めず、利用者は Cognito の sub（仮名識別子）とセッション ID のみで示す
+#trivy:ignore:AWS-0095
 resource "aws_sns_topic" "alerts" {
   name = "${local.name_prefix}-alerts"
 
