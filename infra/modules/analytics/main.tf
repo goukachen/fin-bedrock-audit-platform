@@ -118,6 +118,9 @@ resource "aws_glue_catalog_table" "transactions" {
 # Athena クエリ結果専用バケット（SSE-S3・パブリックアクセス完全遮断・短期自動削除）
 # ---------------------------------------------------------------------------
 
+# Trivy AWS-0090（バージョニング未有効）は意図的な例外：クエリ結果は再実行で再生成できる一時データであり、
+# ライフサイクルポリシーで短期削除するため旧バージョンを保持する必要がない
+#trivy:ignore:AWS-0090
 resource "aws_s3_bucket" "athena_results" {
   bucket        = local.results_bucket_name
   force_destroy = var.force_destroy

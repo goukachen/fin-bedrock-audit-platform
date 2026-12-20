@@ -66,6 +66,9 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "layers" {
 }
 
 # バージョニング設定（dev 環境ではコスト最小化のため既定で無効化）
+# Trivy AWS-0090（バージョニング未有効）は dev 環境の意図的な例外：旧バージョンの保持による継続課金を避けるため
+# enable_versioning 変数で制御し、本番相当の環境では true を指定して改ざん・誤削除からの復旧を担保する
+#trivy:ignore:AWS-0090
 resource "aws_s3_bucket_versioning" "layers" {
   for_each = aws_s3_bucket.layers
 

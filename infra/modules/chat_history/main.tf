@@ -16,6 +16,9 @@ locals {
 # - pk = USER#{user_id}#SESSION#{session_id}：パーティションキーに認証済み user_id を必ず含め、利用者間のデータ混在（IDOR）を防止
 # - sk = MSG#{ISO8601 タイムスタンプ}：同一セッション内のメッセージを時系列で取得
 # - user_id はサーバー側の JWT 認証コンテキストからのみ抽出し、リクエストボディの値は採用しない（アプリケーション層で実装）
+# Trivy AWS-0024（PITR 未有効）は dev 環境の意図的な例外：会話履歴は TTL（既定 30 日、message_retention_days で設定）で自動削除される一時データであり、
+# PITR の継続課金を避けるため enable_pitr 変数で制御する（本番相当の環境で復旧要件があれば true を指定）
+#trivy:ignore:AWS-0024
 resource "aws_dynamodb_table" "chat_history" {
   name = local.table_name
 

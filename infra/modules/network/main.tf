@@ -15,6 +15,10 @@ locals {
 }
 
 # 金融データ基盤向けの閉域 VPC（NAT Gateway・Internet Gateway は作成しない）
+# Trivy AWS-0178（VPC フローログ未有効）は dev 環境の意図的な例外：インターネットへの経路を持たず、
+# 通信先は VPC エンドポイント経由の AWS サービスに限られるため、ログ取り込みの継続課金を避けて無効とする。
+# 本番相当の環境では S3 宛てのフローログ（CloudWatch Logs より低コスト）の追加を検討する
+#trivy:ignore:AWS-0178
 resource "aws_vpc" "this" {
   cidr_block           = var.vpc_cidr
   enable_dns_support   = true

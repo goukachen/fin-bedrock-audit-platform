@@ -84,7 +84,7 @@ jobs:
           tflint --init --config "$GITHUB_WORKSPACE/.tflint.hcl"
           tflint --recursive --chdir infra --config "$GITHUB_WORKSPACE/.tflint.hcl" --format compact
 
-      # 重大度 HIGH 以上の設定ミスを検出した場合に失敗させる。
+      # 重大度 MEDIUM 以上の設定ミスを検出した場合に失敗させる（IAM の過剰な権限付与など MEDIUM の検出も阻止するため）。
       # FinOps 方針（カスタマー管理 KMS キー不使用など）に基づく意図的な例外は .trivyignore に理由付きで記載する
       - name: Trivy で IaC 設定ミスを検査
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
