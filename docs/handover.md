@@ -47,8 +47,8 @@ fin-bedrock-audit-platform/
 ├── src/
 │   ├── lambda_validator/        # 検証・隔離・Parquet 変換・Bedrock 監査・DynamoDB 連携
 │   └── tests/                   # moto / unittest.mock による完全オフライン単体テスト
-├── dbt_project/                 # staging → marts 日次コンプライアンス集計モデル
-├── scripts/                     # ローカル品質ゲート・模擬データ生成スクリプト
+├── dbt_project/                 # staging → marts 日次コンプライアンス集計モデル（DuckDB でローカル検証）
+├── scripts/                     # ローカル品質ゲート・模擬データ生成・ローカルデータレイク構築・dbt 実行ラッパー
 └── docs/                        # 引き継ぎ書・基本設計書・パラメータシート
 ```
 
@@ -89,7 +89,7 @@ fin-bedrock-audit-platform/
 - [x] **3C**：`src/chat_api/` 新規実装・単体テスト（Converse API による Haiku / Nova Lite 共通呼び出し、ApplyGuardrail による入出力の二段検査、JWT クレーム `sub` 抽出によるマルチユーザー会話履歴読み書き、Guardrails 遮断時の非保存・SNS 日本語アラート、Interface Endpoint 無効時の 503 応答を moto / unittest.mock で検証）※ ローカルゲート・独立レビュー済み、2026-12-20 に API Gateway 経由のエンドツーエンド検証済み（結果は申し送り事項を参照）
 
 ### Phase 4（Day 10-12）｜`feat/phase4-dbt-cicd` `[ドラフト]`
-- [ ] **4A**：`dbt_project/`（`staging` → `marts` 日次コンプライアンス集計、日本語 `schema.yml`、DuckDB ローカル `dbt test`）
+- [x] **4A**：`dbt_project/`（`staging` → `marts` 日次コンプライアンス集計、日本語 `schema.yml`、DuckDB ローカル `dbt test`）※ `scripts/build_local_lake.py` で検証 Lambda と同一規則のローカルデータレイクを構築し、staging 3 モデル・marts 2 モデル・データテスト 20 件（件数突合テストを含む）が通過。ローカルゲートの 6 項目目として `dbt build` を組み込み、独立レビュー（`APPROVE`）済み
 - [ ] **4B**：`.github/workflows/`（GitHub OIDC、Reviewdog + `tflint` / `tfsec` / FinOps 検査、`ruff` / `pytest` / `dbt`、GitHub Models による日本語 AI 品質レビューレポート、および `automerge` 自動マージ）
 
 ### Phase 5（Day 13-14）｜`feat/phase5-japanese-docs` `[ドラフト]`
@@ -99,9 +99,13 @@ fin-bedrock-audit-platform/
 
 ## 6. Next Step
 
-Phase 3 は実装・dev 環境での実機検証ともに完了。`feat/phase4-dbt-cicd` ブランチで Phase 4（4A：dbt）へ進む。Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply する。
+Phase 4A（dbt）はローカル検証まで完了。同ブランチで Phase 4B（CI/CD 拡充）へ進む。Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply する。
 
 - **申し送り事項**：
+  - 【dbt（Phase 4A）】実行はリポジトリ直下で `uv run --group dbt python scripts/run_dbt.py`（既定は `dbt build`、任意のサブコマンドを指定可）。本ラッパーはローカルデータレイク（`data/lake/`）を再構築したうえで、子プロセスに `PYTHONUTF8=1` を設定して dbt を起動する。dbt は設定ファイルを OS 既定の文字コードで読み込むため、Windows（cp932 / cp936）で dbt を直接実行する場合は事前に `$env:PYTHONUTF8 = "1"` を設定すること。
+  - 【dbt の判定閾値】高額取引（30 万円以上）・深夜帯（JST 0〜5 時）・頻回取引（同一口座 1 日 3 件以上）は `dbt_project.yml` の vars で管理する。高額取引の閾値は模擬データの金額分布（1,000〜500,000 円）に合わせた検証用の値であり、業務基準ではない。フラグは要確認取引の抽出を目的とし、不正の確定を意味しない。個人情報混入疑いは半角数字の 4-4-4-4 桁カード番号形式と 070/080/090 の携帯電話番号形式のみを検知し、全角数字や他の桁構成は対象外（既知の制約）。
+  - 【件数突合】隔離データは金額・リスク集計から除外されるため、`assert_daily_row_count_reconciliation` で「取込件数 = 正常件数 + 隔離件数」を取込日ごとに検査する。取込元に存在しない日付や `dt=unknown` のデータは日次集計表には現れないが、本テストと staging の not_null テストで検知される。
+  - 【未反映のコード変更】出力キー生成関数を `src/lambda_validator/keys.py` へ切り出したため、Lambda パッケージのハッシュが変わっている（処理内容は同一）。検証 Lambda と会話 API Lambda は同一パッケージを共有するため、次回の dev 環境 apply で両関数が更新される。
   - 会話 API は `POST /chat`（入力 Guardrail → 直近 10 件の履歴 → Converse → 出力 Guardrail → マスキング済みテキストのみ保存）と `GET /sessions/{session_id}/messages` の 2 ルート。遮断時は会話履歴へ保存せず、入力内容を含まない日本語アラートを SNS へ通知する。
   - Guardrail が介入したにもかかわらず出力テキストが欠落している場合は、原文で処理を継続せず 500 を返却する（フェイルクローズ）。
   - タイムアウト予算は ApplyGuardrail 最大 5 秒 × 2 回、Converse 最大 17 秒の合計 27 秒以内とし、Interface Endpoint 無効時は接続タイムアウト 2 秒で 503 を返却する。
