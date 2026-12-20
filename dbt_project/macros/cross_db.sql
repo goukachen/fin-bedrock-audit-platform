@@ -72,3 +72,37 @@
 {% macro athena__regexp_contains(expr, pattern) -%}
     regexp_like({{ expr }}, '{{ pattern }}')
 {%- endmacro %}
+
+{#
+  タイムゾーン付き日時を出力列として確定する。
+  Athena（Hive メタストア）はビュー・テーブルの列型に timestamp with time zone を保持できないため、
+  UTC に変換したタイムゾーンなし timestamp として出力する。DuckDB はそのまま出力する。
+#}
+{% macro timestamptz_output_column(expr) -%}
+    {{ return(adapter.dispatch('timestamptz_output_column')(expr)) }}
+{%- endmacro %}
+
+{% macro default__timestamptz_output_column(expr) -%}
+    {{ expr }}
+{%- endmacro %}
+
+{% macro athena__timestamptz_output_column(expr) -%}
+    {{ timestamptz_to_local(expr, 'UTC') }}
+{%- endmacro %}
+
+{#
+  タイムゾーン付き日時を指定タイムゾーンの壁時計時刻（タイムゾーンなし timestamp）へ変換する。
+  Athena では timestamp with time zone を timestamp へ cast すると UTC 換算の時刻になるため、
+  指定タイムゾーンで文字列化してから timestamp へ変換し、現地時刻を保持する。
+#}
+{% macro timestamptz_to_local(expr, zone) -%}
+    {{ return(adapter.dispatch('timestamptz_to_local')(expr, zone)) }}
+{%- endmacro %}
+
+{% macro default__timestamptz_to_local(expr, zone) -%}
+    cast({{ expr }} at time zone '{{ zone }}' as timestamp)
+{%- endmacro %}
+
+{% macro athena__timestamptz_to_local(expr, zone) -%}
+    cast(format_datetime({{ expr }} at time zone '{{ zone }}', 'yyyy-MM-dd HH:mm:ss.SSS') as timestamp)
+{%- endmacro %}
