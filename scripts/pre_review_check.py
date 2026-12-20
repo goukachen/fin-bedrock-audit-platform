@@ -49,7 +49,8 @@ FORBIDDEN_TF_RESOURCE_RE = re.compile(
 
 # 中国語（簡体字）混入チェックの対象。外部・面接官向けの成果物はすべて日本語で記述する規約のため、
 # ドキュメント・コード・IaC・dbt・CI 定義を走査する。
-# AGENTS.md および .agents/ は開発者向けの運用規約（対話層の言語規定を含む）であり成果物ではないため対象外とする
+# AGENTS.md および .agents/ は開発者向けの運用規約（対話層の言語規定を含む）であり
+# 成果物ではないため対象外とする
 CJK_SCAN_DIRS = ("docs", *SCAN_DIRS)
 CJK_SCAN_ROOT_FILES = ("README.md", "pyproject.toml", ".trivyignore", ".tflint.hcl")
 CJK_TEXT_SUFFIXES = {
