@@ -30,6 +30,9 @@ EXCLUDED_DIRS = {
 # デプロイ後にローカル生成される Git 管理対象外の成果物（.gitignore 済み）。
 # 実リソースの ARN（Account ID を含む）を保持するのが正常なため走査対象外とする
 EXCLUDED_FILE_GLOBS = ("*.tfstate", "*.tfstate.*", "*.tfplan", "terraform.tfvars")
+# dbt 実行時に生成される Git 管理対象外の成果物（ログ・コンパイル結果・パッケージ）。
+# タイムスタンプ等の 12 桁数値を含み得るため、リポジトリ直下からの相対パスで除外する
+EXCLUDED_REL_DIRS = ("dbt_project/target", "dbt_project/logs", "dbt_project/dbt_packages")
 
 AWS_ACCESS_KEY_RE = re.compile(r"AKIA[0-9A-Z]{16}")
 AWS_ACCOUNT_ID_RE = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
@@ -55,6 +58,9 @@ def _iter_files(base_dirs: tuple[str, ...], suffix: str | None = None) -> list[P
             continue
         for path in sorted(target.rglob("*")):
             if any(part in EXCLUDED_DIRS for part in path.parts):
+                continue
+            rel_path = path.relative_to(ROOT_DIR).as_posix()
+            if any(rel_path == d or rel_path.startswith(f"{d}/") for d in EXCLUDED_REL_DIRS):
                 continue
             if not path.is_file():
                 continue

@@ -8,14 +8,13 @@ from __future__ import annotations
 
 import logging
 import os
-import re
-from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import unquote_plus
 
 import boto3
 from botocore.exceptions import ClientError
 
+from lambda_validator.keys import build_output_keys
 from lambda_validator.parquet_writer import (
     serialize_quarantine_to_csv,
     serialize_transactions_to_parquet,
@@ -23,22 +22,6 @@ from lambda_validator.parquet_writer import (
 from lambda_validator.validator import parse_transactions_csv
 
 LOGGER = logging.getLogger(__name__)
-_DATE_SUFFIX_RE = re.compile(r"(\d{4})(\d{2})(\d{2})")
-
-
-def _build_output_keys(source_key: str) -> tuple[str, str]:
-    """入力 S3 キーから Athena パーティション準拠の出力キー（processed / quarantine）を生成する。"""
-    filename = PurePosixPath(source_key).name
-    stem = PurePosixPath(filename).stem
-    match = _DATE_SUFFIX_RE.search(stem)
-    partition = (
-        f"dt={match.group(1)}-{match.group(2)}-{match.group(3)}"
-        if match
-        else "dt=unknown"
-    )
-    processed_key = f"transactions/{partition}/{stem}.parquet"
-    quarantine_key = f"quarantine/{partition}/{stem}_quarantine.csv"
-    return processed_key, quarantine_key
 
 
 def _object_exists(s3_client: Any, bucket: str, key: str) -> bool:
@@ -61,7 +44,7 @@ def process_s3_object(
     s3_client: Any,
 ) -> dict[str, Any]:
     """単一の raw S3 CSV を検証し、processed（Parquet）および quarantine（CSV）へ出力する。"""
-    processed_key, quarantine_key = _build_output_keys(source_key)
+    processed_key, quarantine_key = build_output_keys(source_key)
 
     # オブジェクト単位の冪等性チェック（S3 イベント重複配信時の再処理を抑止）
     if _object_exists(s3_client, processed_bucket, processed_key):

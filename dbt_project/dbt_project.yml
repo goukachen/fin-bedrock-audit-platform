@@ -1,0 +1,38 @@
+# 金融取引コンプライアンス集計用 dbt プロジェクト
+# ローカルでは DuckDB アダプターで scripts/build_local_lake.py の出力（Parquet・隔離 CSV）を参照する。
+# dbt コマンドは本ディレクトリ（dbt_project/）をカレントディレクトリとして実行すること。
+name: fin_bedrock_audit
+version: "1.0.0"
+config-version: 2
+profile: fin_bedrock_audit
+
+model-paths: ["models"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+# 匿名利用統計の送信を無効化する（ローカル検証用・外部送信を行わない方針）
+flags:
+  send_anonymous_usage_stats: false
+
+vars:
+  # ローカルデータレイク・模擬 CSV のルート（dbt_project/ からの相対パス）
+  lake_root: "../data/lake"
+  mock_root: "../data/mock"
+  # 高額取引の判定閾値（円）。模擬データの金額分布（1,000〜500,000 円）に合わせた検証用の値
+  high_value_threshold_jpy: 300000
+  # 深夜帯取引の判定範囲（JST の時、開始以上・終了未満）
+  late_night_start_hour_jst: 0
+  late_night_end_hour_jst: 5
+  # 同一口座の 1 日あたり取引件数がこの値以上の場合に頻回取引として扱う
+  frequent_tx_threshold_per_day: 3
+
+models:
+  fin_bedrock_audit:
+    staging:
+      +materialized: view
+      +schema: staging
+    marts:
+      +materialized: table
+      +schema: marts

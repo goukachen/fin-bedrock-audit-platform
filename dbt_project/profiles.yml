@@ -1,0 +1,12 @@
+# ローカル検証用の接続プロファイル（認証情報を含まない）
+# 実行例（リポジトリ直下）: uv run --group dbt python scripts/run_dbt.py
+# dbt を直接実行する場合は、Windows では事前に UTF-8 モードを有効化すること
+#   PowerShell: $env:PYTHONUTF8 = "1"; cd dbt_project; uv run --group dbt dbt build --profiles-dir .
+fin_bedrock_audit:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      # 生成物は target/ 配下に置き、Git 管理対象外とする
+      path: "{{ env_var('DBT_DUCKDB_PATH', 'target/fin_bedrock_audit.duckdb') }}"
+      threads: 4
