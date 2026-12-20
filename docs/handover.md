@@ -83,10 +83,10 @@ fin-bedrock-audit-platform/
 - [x] **2A**：`uv` 依存構成・`scripts/generate_mock_data.py`（模擬 CSV 2種生成・サンプル確認）
 - [x] **2B**：`src/lambda_validator/`・`src/tests/`（形式・冪等性検証、`quarantine` 隔離、Parquet 変換、全 Mock `pytest`）
 
-### Phase 3（Day 7-9）｜`feat/phase3-bedrock-athena` `[実装済み・未検証]`
-- [x] **3A**：`infra/modules/bedrock`・`analytics`・`chat_history`（Guardrails PII・インジェクション防御、Glue・Athena スキャン上限、マルチユーザー会話履歴用 DynamoDB `pk/sk`・30日 TTL）※ モジュール単体の `terraform validate`・ローカルゲート・独立レビュー（`APPROVE`）済み、実環境での `plan` / `apply` は未実施
-- [x] **3B**：`infra/modules/network`（DynamoDB Gateway Endpoint・Bedrock Runtime / SNS Interface Endpoint 1 AZ 切替）・`compute`（VPC 内 Lambda 2 関数、対象 ARN 限定の最小権限 IAM）・`auth`（Cognito）・`api`（HTTP API・JWT オーソライザー）・`infra/envs/dev` 全モジュール統合 ※ `terraform validate`・ローカルゲート・独立レビュー済み、実環境での `plan` / `apply` は未実施
-- [x] **3C**：`src/chat_api/` 新規実装・単体テスト（Converse API による Haiku / Nova Lite 共通呼び出し、ApplyGuardrail による入出力の二段検査、JWT クレーム `sub` 抽出によるマルチユーザー会話履歴読み書き、Guardrails 遮断時の非保存・SNS 日本語アラート、Interface Endpoint 無効時の 503 応答を moto / unittest.mock で検証）※ ローカルゲート・独立レビュー済み、実環境での動作確認は未実施
+### Phase 3（Day 7-9）｜`feat/phase3-bedrock-athena` `[検証済み]`
+- [x] **3A**：`infra/modules/bedrock`・`analytics`・`chat_history`（Guardrails PII・インジェクション防御、Glue・Athena スキャン上限、マルチユーザー会話履歴用 DynamoDB `pk/sk`・30日 TTL）※ モジュール単体の `terraform validate`・ローカルゲート・独立レビュー（`APPROVE`）済み、2026-12-19 に dev 環境へ `apply` し実機検証済み
+- [x] **3B**：`infra/modules/network`（DynamoDB Gateway Endpoint・Bedrock Runtime / SNS Interface Endpoint 1 AZ 切替）・`compute`（VPC 内 Lambda 2 関数、対象 ARN 限定の最小権限 IAM）・`auth`（Cognito）・`api`（HTTP API・JWT オーソライザー）・`infra/envs/dev` 全モジュール統合 ※ `terraform validate`・ローカルゲート・独立レビュー済み、2026-12-19 に dev 環境へ `apply` し実機検証済み（Interface Endpoint は検証時のみ有効化し、検証後に無効化）
+- [x] **3C**：`src/chat_api/` 新規実装・単体テスト（Converse API による Haiku / Nova Lite 共通呼び出し、ApplyGuardrail による入出力の二段検査、JWT クレーム `sub` 抽出によるマルチユーザー会話履歴読み書き、Guardrails 遮断時の非保存・SNS 日本語アラート、Interface Endpoint 無効時の 503 応答を moto / unittest.mock で検証）※ ローカルゲート・独立レビュー済み、2026-12-20 に API Gateway 経由のエンドツーエンド検証済み（結果は申し送り事項を参照）
 
 ### Phase 4（Day 10-12）｜`feat/phase4-dbt-cicd` `[ドラフト]`
 - [ ] **4A**：`dbt_project/`（`staging` → `marts` 日次コンプライアンス集計、日本語 `schema.yml`、DuckDB ローカル `dbt test`）
@@ -99,7 +99,7 @@ fin-bedrock-audit-platform/
 
 ## 6. Next Step
 
-Phase 3 のコード実装は完了。人手承認のうえで `dev` 環境の `terraform plan` / `apply` による実環境検証を行うか、`feat/phase4-dbt-cicd` ブランチで Phase 4（4A：dbt）へ進む。
+Phase 3 は実装・dev 環境での実機検証ともに完了。`feat/phase4-dbt-cicd` ブランチで Phase 4（4A：dbt）へ進む。Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply する。
 
 - **申し送り事項**：
   - 会話 API は `POST /chat`（入力 Guardrail → 直近 10 件の履歴 → Converse → 出力 Guardrail → マスキング済みテキストのみ保存）と `GET /sessions/{session_id}/messages` の 2 ルート。遮断時は会話履歴へ保存せず、入力内容を含まない日本語アラートを SNS へ通知する。
