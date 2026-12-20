@@ -22,7 +22,7 @@ vars:
   mock_root: "../data/mock"
   # 高額取引の判定閾値（円）。模擬データの金額分布（1,000〜500,000 円）に合わせた検証用の値
   high_value_threshold_jpy: 300000
-  # 深夜帯取引の判定範囲（JST の時、開始以上・終了未満）
+  # 深夜帯取引の判定範囲（JST の時、開始以上・終了未満。開始 > 終了の場合は日付をまたぐ範囲）
   late_night_start_hour_jst: 0
   late_night_end_hour_jst: 5
   # 同一口座の 1 日あたり取引件数がこの値以上の場合に頻回取引として扱う

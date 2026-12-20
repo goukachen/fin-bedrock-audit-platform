@@ -1,0 +1,89 @@
+version: 2
+
+models:
+  - name: mart_transaction_risk_flags
+    description: >-
+      検証済み取引に監査用のリスクフラグを付与したモデル（取引単位）。
+      判定閾値は dbt_project.yml の vars で管理する。フラグは要確認取引の抽出を目的とし、
+      不正の確定を意味するものではない。
+    columns:
+      - name: tx_id
+        description: 取引 ID
+        data_tests:
+          - not_null
+          - unique
+      - name: account_id
+        description: 口座 ID
+      - name: amount_jpy
+        description: 取引金額（円）
+      - name: merchant_name
+        description: 取引先名
+      - name: transacted_at_jst
+        description: 取引日時（JST）
+      - name: transaction_date_jst
+        description: 取引日（JST）
+      - name: partition_date
+        description: 取込パーティション日付
+      - name: account_daily_tx_count
+        description: 同一口座・同一取引日（JST）の取引件数
+      - name: is_high_value
+        description: 高額取引フラグ（金額が high_value_threshold_jpy 以上）
+        data_tests:
+          - not_null
+      - name: is_late_night
+        description: 深夜帯取引フラグ（JST の時刻が late_night_start_hour_jst 以上 late_night_end_hour_jst 未満、開始 > 終了の場合は日付またぎ）
+        data_tests:
+          - not_null
+      - name: is_frequent_account
+        description: 頻回取引フラグ（同一口座の 1 日あたり取引件数が frequent_tx_threshold_per_day 以上）
+        data_tests:
+          - not_null
+      - name: is_pii_suspected
+        description: 個人情報混入疑いフラグ（備考欄にカード番号形式・携帯電話番号形式の文字列を含む）
+        data_tests:
+          - not_null
+      - name: risk_flag_count
+        description: 該当したリスクフラグの数（0〜4）
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [0, 1, 2, 3, 4]
+                quote: false
+      - name: is_flagged
+        description: いずれかのリスクフラグに該当する要確認取引
+        data_tests:
+          - not_null
+
+  - name: mart_daily_compliance_summary
+    description: >-
+      取込パーティション日付単位の日次コンプライアンス集計。
+      取込件数・正常件数・隔離件数を並記し、隔離データが金額・リスク集計から除外されることを
+      隔離率で可視化する。件数の整合は assert_daily_row_count_reconciliation テストで検査する。
+      集計の起点は取込元 CSV の日付であり、取込元に存在しない日付や dt=unknown のデータは本表に現れないが、
+      件数突合テストおよび staging の not_null テストで検知される。
+    columns:
+      - name: partition_date
+        description: 取込パーティション日付
+        data_tests:
+          - not_null
+          - unique
+      - name: source_row_count
+        description: 取込元 CSV の件数
+      - name: processed_count
+        description: 検証を通過した件数
+      - name: quarantined_count
+        description: 検証で隔離された件数
+      - name: quarantine_rate
+        description: 隔離率（隔離件数 ÷ 取込件数、小数第 4 位まで）
+      - name: total_amount_jpy
+        description: 検証済み取引の合計金額（円）
+      - name: high_value_count
+        description: 高額取引の件数
+      - name: late_night_count
+        description: 深夜帯取引の件数
+      - name: frequent_account_count
+        description: 頻回取引に該当した口座数
+      - name: pii_suspected_count
+        description: 個人情報混入疑いの件数
+      - name: flagged_count
+        description: いずれかのリスクフラグに該当した要確認取引の件数
