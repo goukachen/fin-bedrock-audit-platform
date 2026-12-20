@@ -30,7 +30,7 @@
 ```text
 fin-bedrock-audit-platform/
 ├── .github/
-│   └── workflows/               # GitHub OIDC 連携 CI/CD・品質検査・自動マージ
+│   └── workflows/               # CI 品質ゲート（quality-gate / iac-scan）・日本語 AI 品質レビュー
 ├── infra/
 │   ├── modules/
 │   │   ├── network/             # VPC・プライベートサブネット・Gateway / Interface Endpoint
@@ -88,9 +88,9 @@ fin-bedrock-audit-platform/
 - [x] **3B**：`infra/modules/network`（DynamoDB Gateway Endpoint・Bedrock Runtime / SNS Interface Endpoint 1 AZ 切替）・`compute`（VPC 内 Lambda 2 関数、対象 ARN 限定の最小権限 IAM）・`auth`（Cognito）・`api`（HTTP API・JWT オーソライザー）・`infra/envs/dev` 全モジュール統合 ※ `terraform validate`・ローカルゲート・独立レビュー済み、2026-12-19 に dev 環境へ `apply` し実機検証済み（Interface Endpoint は検証時のみ有効化し、検証後に無効化）
 - [x] **3C**：`src/chat_api/` 新規実装・単体テスト（Converse API による Haiku / Nova Lite 共通呼び出し、ApplyGuardrail による入出力の二段検査、JWT クレーム `sub` 抽出によるマルチユーザー会話履歴読み書き、Guardrails 遮断時の非保存・SNS 日本語アラート、Interface Endpoint 無効時の 503 応答を moto / unittest.mock で検証）※ ローカルゲート・独立レビュー済み、2026-12-20 に API Gateway 経由のエンドツーエンド検証済み（結果は申し送り事項を参照）
 
-### Phase 4（Day 10-12）｜`feat/phase4-dbt-cicd` `[ドラフト]`
+### Phase 4（Day 10-12）｜`feat/phase4-dbt-cicd`（4A）・`feat/phase4b-ci-gate`（4B）`[ドラフト]`
 - [x] **4A**：`dbt_project/`（`staging` → `marts` 日次コンプライアンス集計、日本語 `schema.yml`、DuckDB ローカル `dbt test`）※ `scripts/build_local_lake.py` で検証 Lambda と同一規則のローカルデータレイクを構築し、staging 3 モデル・marts 2 モデル・データテスト 20 件（件数突合テストを含む）が通過。ローカルゲートの 6 項目目として `dbt build` を組み込み、独立レビュー（`APPROVE`）済み
-- [ ] **4B**：`.github/workflows/`（GitHub OIDC、Reviewdog + `tflint` / `tfsec` / FinOps 検査、`ruff` / `pytest` / `dbt`、GitHub Models による日本語 AI 品質レビューレポート、および `automerge` 自動マージ）
+- [x] **4B**：`.github/workflows/ci-gate.yml`（main 向け PR で必須チェック `quality-gate`：ローカルゲート 6 項目＋`terraform validate`、`iac-scan`：TFLint（推奨ルール・AWS ルールセット）＋Trivy 設定ミス検査（重大度 MEDIUM 以上で失敗））※ サードパーティ Action はコミット SHA 固定・読み取り専用権限。PR #8 の CI で両ジョブの通過を確認し、独立レビュー（`APPROVE`）済み。当初計画からの変更点：日本語 AI 品質レビューは GitHub Models ではなく DashScope（`qwen4-max`）を使用し、マージ判定には用いない。自動マージはワークフローで自動有効化せず、利用者が PR ごとに手動で有効化する（これを人手承認とみなす）。GitHub OIDC は Terraform state がローカル管理でありリモートバックエンドがないため見送り（CI では plan / apply を実行しない）。Reviewdog は PR コメント連携が必須でないため未採用
 
 ### Phase 5（Day 13-14）｜`feat/phase5-japanese-docs` `[ドラフト]`
 - [ ] **5A**：日本語ポートフォリオ文書（`README.md`・`docs/basic_design.md`・`docs/parameter_sheet.md`・中国語混入チェック・`terraform destroy` 手順整理）
@@ -99,9 +99,14 @@ fin-bedrock-audit-platform/
 
 ## 6. Next Step
 
-Phase 4A（dbt）はローカル検証まで完了。同ブランチで Phase 4B（CI/CD 拡充）へ進む。Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply する。
+Phase 4A（dbt）は main へマージ済み。Phase 4B（CI 品質ゲート）は PR #8 で両必須チェックの通過を確認済み。マージ後に main のブランチ保護（必須ステータスチェック `quality-gate` / `iac-scan`、直接プッシュ禁止）を設定し、Phase 5（日本語ドキュメント整備）へ進む。Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply する。
 
 - **申し送り事項**：
+  - 【CI 品質ゲート（Phase 4B）】必須チェック名は `quality-gate` と `iac-scan` で、ブランチ保護が名称で参照するためジョブ名を変更しないこと。必須チェックはドキュメントのみの PR でも結果を報告する必要があるため、`paths` フィルタを設定しない。`.terraform.lock.hcl` は未コミットのため、CI の `terraform init` は制約範囲内の最新プロバイダーを取得する（validate 用途として許容）。
+  - 【Trivy の除外方針】除外は `.trivyignore` の一括指定ではなく、該当リソース直前のインラインコメント（`#trivy:ignore:<チェック ID>`）に理由を併記して行う。現在の除外は AWS-0132（SSE-S3・CMK 不使用）、AWS-0095（Budgets 発行のため SNS トピック非暗号化）、AWS-0090（S3 バージョニング）、AWS-0024（DynamoDB PITR）、AWS-0178（VPC フローログ）の 5 種で、いずれも FinOps 方針に基づく dev 環境の意図的なトレードオフである。S3 パブリックアクセス遮断の欠落、IAM のワイルドカード権限、セキュリティグループの 0.0.0.0/0 インバウンドは除外禁止とする。
+  - 【本番相当環境の追加時】上記の除外は環境を区別しないため、本番相当環境では `enable_versioning` / `enable_pitr` を true とし、値に応じた除外（`#trivy:ignore:<ID>[attr=value]`）または変数の validation で無効のまま通過しないようにすること。取込元データ（raw 層）にはバージョニングに加え、監査証跡としての S3 Object Lock の採用を検討する。
+  - 【改善候補】SNS トピックを分割し、Guardrail 遮断アラート（Cognito の `sub`・セッション ID を含む）は AWS 管理キー（`alias/aws/sns`、追加の鍵料金なし）で暗号化したトピックへ、Budgets の費用通知のみ非暗号化トピックへ送ると、AWS-0095 の除外範囲を費用情報のみに縮小できる（monitoring モジュール・Lambda 環境変数の変更と dev 環境への apply が必要）。
+  - 【AI 品質レビュー】`.github/workflows/ai-pr-review.yml` は差分を外部 LLM（DashScope）へ送信して日本語レポートを PR コメントに投稿する参考情報であり、必須チェックではない。推論モードで出力トークンを使い切り本文が空になる事象があったため、リポジトリ変数 `LLM_ENABLE_THINKING=false` を設定している。
   - 【dbt（Phase 4A）】実行はリポジトリ直下で `uv run --group dbt python scripts/run_dbt.py`（既定は `dbt build`、任意のサブコマンドを指定可）。本ラッパーはローカルデータレイク（`data/lake/`）を再構築したうえで、子プロセスに `PYTHONUTF8=1` を設定して dbt を起動する。dbt は設定ファイルを OS 既定の文字コードで読み込むため、Windows（cp932 / cp936）で dbt を直接実行する場合は事前に `$env:PYTHONUTF8 = "1"` を設定すること。
   - 【dbt の判定閾値】高額取引（30 万円以上）・深夜帯（JST 0〜5 時）・頻回取引（同一口座 1 日 3 件以上）は `dbt_project.yml` の vars で管理する。高額取引の閾値は模擬データの金額分布（1,000〜500,000 円）に合わせた検証用の値であり、業務基準ではない。フラグは要確認取引の抽出を目的とし、不正の確定を意味しない。個人情報混入疑いは半角数字の 4-4-4-4 桁カード番号形式と 070/080/090 の携帯電話番号形式のみを検知し、全角数字や他の桁構成は対象外（既知の制約）。
   - 【件数突合】隔離データは金額・リスク集計から除外されるため、`assert_daily_row_count_reconciliation` で「取込件数 = 正常件数 + 隔離件数」を取込日ごとに検査する。取込元に存在しない日付や `dt=unknown` のデータは日次集計表には現れないが、本テストと staging の not_null テストで検知される。
