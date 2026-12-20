@@ -1,5 +1,12 @@
-# ローカル検証用の接続プロファイル（認証情報を含まない）
-# 実行例（リポジトリ直下）: uv run --group dbt python scripts/run_dbt.py
+# dbt 接続プロファイル（認証情報を含まない）
+# - local（既定）：DuckDB によるローカル検証。CI の品質ゲートもこのターゲットで実行する
+# - athena：dev 環境の Athena・Glue Data Catalog 上で同一モデルを実行する
+#   AWS 認証情報は AWS CLI の既定の認証情報チェーン（プロファイル・環境変数）から取得する
+#
+# 実行例（リポジトリ直下）:
+#   ローカル: uv run --group dbt python scripts/run_dbt.py
+#   Athena  : $env:DBT_ATHENA_RESULTS_BUCKET = terraform -chdir=infra/envs/dev output -raw athena_results_bucket_id
+#             uv run --group dbt --group athena python scripts/run_dbt.py --skip-lake build --target athena
 # dbt を直接実行する場合は、Windows では事前に UTF-8 モードを有効化すること
 #   PowerShell: $env:PYTHONUTF8 = "1"; cd dbt_project; uv run --group dbt dbt build --profiles-dir .
 fin_bedrock_audit:
@@ -10,3 +17,19 @@ fin_bedrock_audit:
       # 生成物は target/ 配下に置き、Git 管理対象外とする
       path: "{{ env_var('DBT_DUCKDB_PATH', 'target/fin_bedrock_audit.duckdb') }}"
       threads: 4
+
+    athena:
+      type: athena
+      region_name: "{{ env_var('AWS_REGION', 'ap-northeast-1') }}"
+      database: awsdatacatalog
+      # 層ごとの出力先 Glue データベース名の接頭辞（<schema>_staging / <schema>_marts、Terraform で事前作成）
+      schema: "{{ env_var('DBT_ATHENA_SCHEMA', 'fin_bedrock_audit_dev') }}"
+      # スキャン量上限付きのワークグループ（クエリ結果の出力先・暗号化はワークグループ設定で強制）
+      work_group: "{{ env_var('DBT_ATHENA_WORKGROUP', 'fin-bedrock-audit-dev-workgroup') }}"
+      # バケット名は AWS アカウント ID を含むため、リポジトリに記載せず環境変数で指定する
+      s3_staging_dir: "s3://{{ env_var('DBT_ATHENA_RESULTS_BUCKET', 'set-dbt-athena-results-bucket') }}/query-results/"
+      s3_data_dir: "s3://{{ env_var('DBT_ATHENA_RESULTS_BUCKET', 'set-dbt-athena-results-bucket') }}/dbt/"
+      # テーブルデータを <s3_data_dir>/<schema>/<table>/ に配置する（再作成時は旧データを削除して置き換える）
+      s3_data_naming: schema_table
+      threads: 4
+      num_retries: 1
