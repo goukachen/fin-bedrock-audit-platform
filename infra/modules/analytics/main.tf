@@ -7,6 +7,23 @@ locals {
   workgroup_name      = "${var.project_name}-${var.environment}-workgroup"
   results_bucket_name = "${var.project_name}-${var.environment}-athena-results-${data.aws_caller_identity.current.account_id}"
   transactions_s3_uri = "s3://${var.processed_bucket_id}/${var.transactions_prefix}/"
+  quarantine_s3_uri   = "s3://${var.quarantine_bucket_id}/${var.quarantine_prefix}/"
+  raw_s3_uri          = "s3://${var.raw_bucket_id}/"
+
+  # dbt-athena の出力先（層ごとの Glue データベース名の接頭辞と、テーブルデータの S3 プレフィックス）
+  dbt_database_prefix = replace("${var.project_name}_${var.environment}", "-", "_")
+  dbt_data_prefix     = "dbt/"
+
+  # 隔離 CSV・取込元 CSV の列（検証 Lambda の REQUIRED_COLUMNS と同順）。形式不正の原文を保持するため全列を文字列とする
+  transaction_csv_columns = [
+    { name = "tx_id", comment = "取引 ID" },
+    { name = "tx_date", comment = "取引日時（原文の文字列）" },
+    { name = "account_id", comment = "口座 ID（架空データ）" },
+    { name = "amount", comment = "取引金額（原文の文字列）" },
+    { name = "currency", comment = "通貨コード（原文の文字列）" },
+    { name = "merchant_name", comment = "加盟店名" },
+    { name = "memo", comment = "備考欄（PII を含む可能性あり）" },
+  ]
 
   common_tags = merge(
     {
@@ -114,6 +131,117 @@ resource "aws_glue_catalog_table" "transactions" {
   }
 }
 
+# 隔離 CSV テーブル（検証 Lambda が quarantine/dt=YYYY-MM-DD/ に出力する隔離理由付き CSV）
+# 形式不正を含む原文を保持するため全列を文字列とし、型の扱いは dbt の staging モデルで決定する
+resource "aws_glue_catalog_table" "quarantine" {
+  name          = "quarantine_transactions"
+  database_name = aws_glue_catalog_database.lakehouse.name
+  description   = "検証で隔離された取引と隔離理由（ヘッダー付き CSV・dt 日次パーティション）"
+  table_type    = "EXTERNAL_TABLE"
+
+  parameters = {
+    "classification"         = "csv"
+    "skip.header.line.count" = "1"
+    "EXTERNAL"               = "TRUE"
+    "projection.enabled"     = "true"
+    "projection.dt.type"     = "date"
+    "projection.dt.format"   = "yyyy-MM-dd"
+    # 日付として解釈できない dt=unknown パーティションは射影対象外（取込元側との件数突合で不整合として検知される）
+    "projection.dt.range"         = "${var.partition_projection_start_date},NOW"
+    "projection.dt.interval"      = "1"
+    "projection.dt.interval.unit" = "DAYS"
+    "storage.location.template"   = "${local.quarantine_s3_uri}dt=$${dt}/"
+  }
+
+  partition_keys {
+    name    = "dt"
+    type    = "string"
+    comment = "取引ファイル日付パーティション（yyyy-MM-dd）"
+  }
+
+  storage_descriptor {
+    location      = local.quarantine_s3_uri
+    input_format  = "org.apache.hadoop.mapred.TextInputFormat"
+    output_format = "org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat"
+
+    ser_de_info {
+      name                  = "csv"
+      serialization_library = "org.apache.hadoop.hive.serde2.OpenCSVSerde"
+
+      parameters = {
+        "separatorChar" = ","
+        "quoteChar"     = "\""
+      }
+    }
+
+    dynamic "columns" {
+      for_each = local.transaction_csv_columns
+
+      content {
+        name    = columns.value.name
+        type    = "string"
+        comment = columns.value.comment
+      }
+    }
+
+    columns {
+      name    = "quarantine_reason"
+      type    = "string"
+      comment = "隔離理由（複数該当時は「 / 」区切り）"
+    }
+  }
+}
+
+# 取込元 CSV テーブル（件数突合用。raw バケット直下の取引 CSV を検証前の原文のまま参照する）
+# raw バケットには監査メモ CSV も配置されるため、dbt の staging モデルで "$path" により取引 CSV のみに絞り込む
+resource "aws_glue_catalog_table" "raw_transactions" {
+  name          = "raw_transactions"
+  database_name = aws_glue_catalog_database.lakehouse.name
+  description   = "検証前の取込元取引 CSV（ヘッダー付き・全列文字列、件数突合用）"
+  table_type    = "EXTERNAL_TABLE"
+
+  parameters = {
+    "classification"         = "csv"
+    "skip.header.line.count" = "1"
+    "EXTERNAL"               = "TRUE"
+  }
+
+  storage_descriptor {
+    location      = local.raw_s3_uri
+    input_format  = "org.apache.hadoop.mapred.TextInputFormat"
+    output_format = "org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat"
+
+    ser_de_info {
+      name                  = "csv"
+      serialization_library = "org.apache.hadoop.hive.serde2.OpenCSVSerde"
+
+      parameters = {
+        "separatorChar" = ","
+        "quoteChar"     = "\""
+      }
+    }
+
+    dynamic "columns" {
+      for_each = local.transaction_csv_columns
+
+      content {
+        name    = columns.value.name
+        type    = "string"
+        comment = columns.value.comment
+      }
+    }
+  }
+}
+
+# dbt-athena の出力先 Glue データベース（層ごと）。Terraform で作成し、terraform destroy 時に
+# dbt が作成したテーブル定義もデータベースごと削除されるようにする（テーブルデータは下記バケットの dbt/ 配下）
+resource "aws_glue_catalog_database" "dbt" {
+  for_each = toset(var.dbt_layer_names)
+
+  name        = "${local.dbt_database_prefix}_${each.key}"
+  description = "dbt-athena の ${each.key} 層の出力先（金融取引監査の集計モデル）"
+}
+
 # ---------------------------------------------------------------------------
 # Athena クエリ結果専用バケット（SSE-S3・パブリックアクセス完全遮断・短期自動削除）
 # ---------------------------------------------------------------------------
@@ -162,7 +290,8 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "athena_results" {
   }
 }
 
-# クエリ結果は再生成可能な一時データのため短期間で自動削除し、ストレージ課金の累積を防止
+# クエリ結果は再生成可能な一時データのため短期間で自動削除し、ストレージ課金の累積を防止する。
+# dbt-athena のテーブルデータ（dbt/ 配下）は集計結果を参照し続けられるよう別の保持日数とする
 resource "aws_s3_bucket_lifecycle_configuration" "athena_results" {
   bucket = aws_s3_bucket.athena_results.id
 
@@ -170,10 +299,29 @@ resource "aws_s3_bucket_lifecycle_configuration" "athena_results" {
     id     = "expire-query-results"
     status = "Enabled"
 
-    filter {}
+    filter {
+      prefix = "query-results/"
+    }
 
     expiration {
       days = var.query_results_expiration_days
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 1
+    }
+  }
+
+  rule {
+    id     = "expire-dbt-table-data"
+    status = "Enabled"
+
+    filter {
+      prefix = local.dbt_data_prefix
+    }
+
+    expiration {
+      days = var.dbt_data_expiration_days
     }
 
     abort_incomplete_multipart_upload {

@@ -92,3 +92,13 @@ output "chat_api_endpoint" {
   description = "会話 HTTP API の呼び出し URL"
   value       = module.api.api_endpoint
 }
+
+output "athena_results_bucket_id" {
+  description = "Athena クエリ結果・dbt テーブルデータ用 S3 バケット名（dbt-athena 実行時に環境変数 DBT_ATHENA_RESULTS_BUCKET へ設定）"
+  value       = module.analytics.athena_results_bucket_id
+}
+
+output "dbt_database_names" {
+  description = "dbt-athena の層名と出力先 Glue データベース名の対応"
+  value       = module.analytics.dbt_database_names
+}
