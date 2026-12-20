@@ -1,11 +1,14 @@
 """ローカル事前レビューゲートスクリプト。
 
-標準ライブラリのみで動作し、以下の5項目を順次検証する。
+本スクリプト自体は標準ライブラリのみで動作し（外部ツールはサブプロセスとして起動する）、
+以下の6項目を順次検証する。
 1. ハードコードされた認証情報および12桁 AWS Account ID のスキャン
 2. FinOps 高コストAWSリソース（RDS / NAT Gateway / KMS CMK）の静的ブロック
 3. Terraform フォーマット検査（対象ファイルが存在する場合）
 4. Python 静的解析（ruff、対象ファイルが存在する場合）
 5. Python 単体テスト（pytest、テストファイルが存在する場合）
+6. dbt モデル構築・データテスト（dbt build、dbt_project/ が存在する場合）
+   data/mock/ の現在の内容を入力とし、取引 CSV が無い場合のみ固定日付・固定シードで生成する
 """
 
 from __future__ import annotations
@@ -30,9 +33,13 @@ EXCLUDED_DIRS = {
 # デプロイ後にローカル生成される Git 管理対象外の成果物（.gitignore 済み）。
 # 実リソースの ARN（Account ID を含む）を保持するのが正常なため走査対象外とする
 EXCLUDED_FILE_GLOBS = ("*.tfstate", "*.tfstate.*", "*.tfplan", "terraform.tfvars")
+# dbt 実行時に生成される Git 管理対象外の成果物（ログ・コンパイル結果・パッケージ）。
+# タイムスタンプ等の 12 桁数値を含み得るため、リポジトリ直下からの相対パスで除外する
+EXCLUDED_REL_DIRS = ("dbt_project/target", "dbt_project/logs", "dbt_project/dbt_packages")
 
 AWS_ACCESS_KEY_RE = re.compile(r"AKIA[0-9A-Z]{16}")
 AWS_ACCOUNT_ID_RE = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 FORBIDDEN_TF_RESOURCE_RE = re.compile(
     r'resource\s+"(aws_db_instance|aws_nat_gateway|aws_kms_key)"'
 )
@@ -55,6 +62,9 @@ def _iter_files(base_dirs: tuple[str, ...], suffix: str | None = None) -> list[P
             continue
         for path in sorted(target.rglob("*")):
             if any(part in EXCLUDED_DIRS for part in path.parts):
+                continue
+            rel_path = path.relative_to(ROOT_DIR).as_posix()
+            if any(rel_path == d or rel_path.startswith(f"{d}/") for d in EXCLUDED_REL_DIRS):
                 continue
             if not path.is_file():
                 continue
@@ -198,6 +208,46 @@ def check_python_tests() -> tuple[str, str]:
     return "PASS", summary
 
 
+def _ensure_mock_transactions() -> str | None:
+    """dbt 検証用の模擬取引 CSV が無い場合、固定日付・固定シードで生成する。
+
+    data/mock/ は Git 管理対象外のため、クローン直後の環境でも同一データで検証できるようにする。
+    生成に失敗した場合はエラーメッセージを返す。
+    """
+    if any((ROOT_DIR / "data" / "mock").glob("daily_transactions_*.csv")):
+        return None
+    proc = _run_subprocess(
+        ["uv", "run", "python", "scripts/generate_mock_data.py", "--date", "20261208"]
+    )
+    if proc.returncode != 0:
+        return (proc.stdout + "\n" + proc.stderr).strip()
+    return None
+
+
+def check_dbt_build() -> tuple[str, str]:
+    """ローカルデータレイクを構築し、dbt build（モデル作成とデータテスト）を実行する。"""
+    if not (ROOT_DIR / "dbt_project" / "dbt_project.yml").exists():
+        return "SKIP", "dbt_project/dbt_project.yml が存在しません。"
+
+    try:
+        error = _ensure_mock_transactions()
+        if error is not None:
+            return "FAIL", f"模擬取引データの生成に失敗:\n{error}"
+        proc = _run_subprocess(
+            ["uv", "run", "--group", "dbt", "python", "scripts/run_dbt.py", "build"]
+        )
+    except FileNotFoundError:
+        return "FAIL", "uv コマンドが見つかりません。"
+
+    # dbt の色付き出力（ANSI エスケープシーケンス）を除去してから要約・表示する
+    output = ANSI_ESCAPE_RE.sub("", proc.stdout + "\n" + proc.stderr).strip()
+    if proc.returncode != 0:
+        return "FAIL", f"dbt build 失敗:\n{output}"
+    done_lines = [line for line in output.splitlines() if "Done. PASS=" in line]
+    summary = done_lines[-1].split("Done. ", 1)[1] if done_lines else "dbt build 通過。"
+    return "PASS", f"dbt build 通過（{summary}）"
+
+
 def main() -> int:
     """全ゲートチェックを実行し、サマリーと終了コードを返す。"""
     _configure_stdio()
@@ -208,6 +258,7 @@ def main() -> int:
         ("3. Terraform フォーマット検査", check_terraform_fmt),
         ("4. Python 静的解析 (ruff)", check_python_lint),
         ("5. Python 単体テスト (pytest)", check_python_tests),
+        ("6. dbt モデル構築・データテスト (dbt build)", check_dbt_build),
     ]
 
     has_failure = False

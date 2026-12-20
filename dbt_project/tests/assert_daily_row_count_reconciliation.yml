@@ -1,0 +1,6 @@
+version: 2
+
+data_tests:
+  - name: assert_daily_row_count_reconciliation
+    description: >-
+      取込件数 = 正常件数 + 隔離件数 がすべての取込日で成立することを検査する件数突合テスト。
