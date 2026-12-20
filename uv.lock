@@ -4,8 +4,8 @@ requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
     "python_full_version >= '3.12' and python_full_version < '3.15' and platform_python_implementation != 'PyPy'",
-    "python_full_version < '3.12' and platform_python_implementation != 'PyPy'",
     "python_full_version >= '3.12' and platform_python_implementation == 'PyPy'",
+    "python_full_version < '3.12' and platform_python_implementation != 'PyPy'",
     "python_full_version < '3.12' and platform_python_implementation == 'PyPy'",
 ]
 
@@ -645,8 +645,8 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dbt = [
-    { name = "dbt-core", specifier = ">=1.9" },
-    { name = "dbt-duckdb", specifier = ">=1.9" },
+    { name = "dbt-core", specifier = ">=1.10" },
+    { name = "dbt-duckdb", specifier = ">=1.10" },
 ]
 dev = [
     { name = "moto", specifier = ">=5.0.0" },

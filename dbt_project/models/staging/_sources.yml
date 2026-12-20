@@ -1,0 +1,24 @@
+version: 2
+
+sources:
+  - name: local_lake
+    description: >-
+      scripts/build_local_lake.py が生成するローカルデータレイク。
+      検証 Lambda と同一の規則で出力され、S3 の processed / quarantine バケットと同じ構成を持つ。
+    tables:
+      - name: transactions
+        description: 検証を通過した取引（Parquet、dt パーティション）
+        config:
+          external_location: "read_parquet('{{ var('lake_root') }}/transactions/*/*.parquet', hive_partitioning = true, hive_types_autocast = false)"
+      - name: quarantine
+        description: 検証で隔離された取引と隔離理由（CSV、dt パーティション）
+        config:
+          external_location: "read_csv('{{ var('lake_root') }}/quarantine/*/*.csv', header = true, all_varchar = true, hive_partitioning = true, hive_types_autocast = false)"
+
+  - name: mock_source
+    description: 検証前の模擬取引 CSV（取込元ファイル）。件数突合に使用する。
+    tables:
+      - name: raw_transactions
+        description: scripts/generate_mock_data.py が生成した取込前の取引 CSV
+        config:
+          external_location: "read_csv('{{ var('mock_root') }}/daily_transactions_*.csv', header = true, all_varchar = true, filename = true)"

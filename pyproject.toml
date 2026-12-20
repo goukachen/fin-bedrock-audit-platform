@@ -10,8 +10,8 @@ dependencies = [
 
 [dependency-groups]
 dbt = [
-    "dbt-core>=1.9",
-    "dbt-duckdb>=1.9",
+    "dbt-core>=1.10",
+    "dbt-duckdb>=1.10",
 ]
 dev = [
     "moto>=5.0.0",

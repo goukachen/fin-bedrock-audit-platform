@@ -25,7 +25,7 @@ def test_default_commands_build_lake_then_dbt_build() -> None:
     assert lake_cwd == run_dbt.REPO_ROOT
 
     dbt_command, dbt_cwd = commands[1]
-    assert dbt_command[1:] == ["-m", "dbt.cli.main", "build", "--profiles-dir", "."]
+    assert dbt_command[1:] == ["-c", run_dbt.DBT_ENTRYPOINT, "build", "--profiles-dir", "."]
     assert dbt_cwd == run_dbt.DBT_PROJECT_DIR
 
 

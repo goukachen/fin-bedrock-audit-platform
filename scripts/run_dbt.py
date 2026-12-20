@@ -21,6 +21,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DBT_PROJECT_DIR = REPO_ROOT / "dbt_project"
+DBT_ENTRYPOINT = "from dbt.cli.main import cli; cli()"
 
 
 def build_child_env(base: dict[str, str] | None = None) -> dict[str, str]:
@@ -38,7 +39,9 @@ def build_commands(dbt_args: list[str], skip_lake: bool) -> list[tuple[list[str]
         commands.append(
             ([sys.executable, str(REPO_ROOT / "scripts" / "build_local_lake.py")], REPO_ROOT)
         )
-    dbt_command = [sys.executable, "-m", "dbt.cli.main", *(dbt_args or ["build"])]
+    # `python -m dbt.cli.main` はモジュール二重読込の RuntimeWarning を出すため、
+    # エントリーポイント関数を直接呼び出す
+    dbt_command = [sys.executable, "-c", DBT_ENTRYPOINT, *(dbt_args or ["build"])]
     if "--profiles-dir" not in dbt_command:
         dbt_command.extend(["--profiles-dir", "."])
     commands.append((dbt_command, DBT_PROJECT_DIR))

@@ -1,0 +1,79 @@
+version: 2
+
+models:
+  - name: stg_transactions
+    description: >-
+      検証を通過した取引の staging モデル。型を確定し、取引日時を JST に正規化する。
+      金額は円単位の整数、通貨は検証 Lambda により JPY のみに限定されている。
+    columns:
+      - name: tx_id
+        description: 取引 ID（テーブル全体で一意。同一ファイル内の重複分は検証 Lambda で隔離済み）
+        data_tests:
+          - not_null
+          - unique
+      - name: account_id
+        description: 口座 ID
+        data_tests:
+          - not_null
+      - name: amount_jpy
+        description: 取引金額（円、正の整数）
+        data_tests:
+          - not_null
+          - positive_value
+      - name: currency
+        description: 通貨コード
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["JPY"]
+      - name: merchant_name
+        description: 取引先名
+      - name: memo
+        description: 備考（個人情報が含まれる可能性があるため marts 側で検知フラグを付与する）
+      - name: transacted_at
+        description: 取引日時（タイムゾーン付き）
+        data_tests:
+          - not_null
+      - name: transacted_at_jst
+        description: 取引日時（JST、タイムゾーンなし）
+      - name: transaction_date_jst
+        description: 取引日（JST）
+      - name: partition_date
+        description: 取込パーティション日付（入力ファイル名の日付。dt=unknown の場合は NULL）
+
+  - name: stg_quarantined_transactions
+    description: >-
+      検証で隔離された取引の staging モデル。形式不正を含むため型変換は行わず原文を保持する。
+    columns:
+      - name: tx_id
+        description: 取引 ID（原文。欠損・重複を含み得るため一意性は検査しない）
+      - name: tx_date_raw
+        description: 取引日時（原文）
+      - name: account_id
+        description: 口座 ID（原文）
+      - name: amount_raw
+        description: 取引金額（原文）
+      - name: currency
+        description: 通貨コード（原文）
+      - name: quarantine_reason
+        description: 隔離理由（複数該当時は「 / 」区切り）
+        data_tests:
+          - not_null
+      - name: partition_date
+        description: 取込パーティション日付（dt=unknown の場合は NULL）
+
+  - name: stg_raw_transactions
+    description: >-
+      検証前の取込元 CSV の staging モデル。正常件数と隔離件数の合計が
+      取込件数と一致することを確認する件数突合に使用する。
+    columns:
+      - name: tx_id
+        description: 取引 ID（原文）
+      - name: file_date_text
+        description: ファイル名から抽出した日付文字列（YYYYMMDD）
+      - name: partition_date
+        description: ファイル名の日付から導出したパーティション日付
+        data_tests:
+          - not_null
+      - name: source_file
+        description: 取込元ファイルのパス
