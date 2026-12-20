@@ -22,6 +22,10 @@
 2. **高风险操作人工审批门禁**：
    - 任何 `git push` 或真实 AWS 资源创建/变更（`terraform apply`、`terraform destroy`）前，**必须**先用简体中文向用户展示完整变更清单与预估费用，获得明确的人工确认后方可执行。
    - 严禁未经人工确认自动执行 `git push` 或修改真实云端资源。
+   - **【开发期临时例外，开发完成后由用户删除本条】** 同时满足以下全部条件时，可不经逐次确认直接 `git push`，推送后须立即用简体中文报告推送的分支与提交清单：
+     - 推送目标仅限 `feat/*` 分支（`main` / `master` 仍严禁推送，且禁止 force-push）；
+     - 已通过本地门禁（`uv run python scripts/pre_review_check.py`），涉及 `infra/`、`src/`、`dbt_project/`、`scripts/` 的变更已获 `@reviewer` `APPROVE`；
+     - 不伴随任何真实 AWS 资源创建/变更（`terraform apply` / `destroy` 仍须逐次人工确认），也不伴随仓库设置变更（分支保护、仓库变量等仍须逐次人工确认）。
 
 ---
 
