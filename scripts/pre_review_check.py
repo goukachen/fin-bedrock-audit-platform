@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
-SCAN_DIRS = ("infra", "src", "dbt_project", "scripts")
+SCAN_DIRS = ("infra", "src", "dbt_project", "scripts", ".github")
 EXCLUDED_DIRS = {
     ".git",
     ".venv",
