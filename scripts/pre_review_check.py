@@ -1,7 +1,7 @@
 """ローカル事前レビューゲートスクリプト。
 
 本スクリプト自体は標準ライブラリのみで動作し（外部ツールはサブプロセスとして起動する）、
-以下の6項目を順次検証する。
+以下の7項目を順次検証する。
 1. ハードコードされた認証情報および12桁 AWS Account ID のスキャン
 2. FinOps 高コストAWSリソース（RDS / NAT Gateway / KMS CMK）の静的ブロック
 3. Terraform フォーマット検査（対象ファイルが存在する場合）
@@ -9,6 +9,9 @@
 5. Python 単体テスト（pytest、テストファイルが存在する場合）
 6. dbt モデル構築・データテスト（dbt build、dbt_project/ が存在する場合）
    data/mock/ の現在の内容を入力とし、取引 CSV が無い場合のみ固定日付・固定シードで生成する
+7. 日本語成果物への中国語（簡体字）混入チェック
+   日本語の標準漢字集合（JIS X 0208 および Windows-31J 拡張、cp932 で符号化可能な範囲）に
+   含まれない CJK 統合漢字を検出する。日本語と字形が共通する漢字は判別できないため対象外
 """
 
 from __future__ import annotations
@@ -43,6 +46,27 @@ ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 FORBIDDEN_TF_RESOURCE_RE = re.compile(
     r'resource\s+"(aws_db_instance|aws_nat_gateway|aws_kms_key)"'
 )
+
+# 中国語（簡体字）混入チェックの対象。外部・面接官向けの成果物はすべて日本語で記述する規約のため、
+# ドキュメント・コード・IaC・dbt・CI 定義を走査する。
+# AGENTS.md および .agents/ は開発者向けの運用規約（対話層の言語規定を含む）であり成果物ではないため対象外とする
+CJK_SCAN_DIRS = ("docs", *SCAN_DIRS)
+CJK_SCAN_ROOT_FILES = ("README.md", "pyproject.toml", ".trivyignore", ".tflint.hcl")
+CJK_TEXT_SUFFIXES = {
+    ".md",
+    ".py",
+    ".tf",
+    ".hcl",
+    ".yml",
+    ".yaml",
+    ".sql",
+    ".toml",
+    ".json",
+    ".example",
+    ".txt",
+}
+# 1 行あたりに表示する検出文字数の上限（大量混入時の出力肥大化を防止）
+CJK_MAX_CHARS_PER_LINE = 10
 
 
 def _configure_stdio() -> None:
@@ -248,6 +272,66 @@ def check_dbt_build() -> tuple[str, str]:
     return "PASS", f"dbt build 通過（{summary}）"
 
 
+def _is_cjk_ideograph(char: str) -> bool:
+    """文字が CJK 統合漢字（拡張 A・互換漢字・拡張 B 以降を含む）であるかを判定する。"""
+    code = ord(char)
+    return (
+        0x3400 <= code <= 0x4DBF
+        or 0x4E00 <= code <= 0x9FFF
+        or 0xF900 <= code <= 0xFAFF
+        or 0x20000 <= code <= 0x3134F
+    )
+
+
+def find_non_japanese_kanji(text: str) -> list[str]:
+    """日本語の標準漢字集合（cp932 で符号化可能な範囲）に含まれない漢字を出現順・重複なしで返す。
+
+    簡体字固有の字形（例: U+8FD9・U+4EEC・U+8BF4）は JIS X 0208 に含まれないため検出される。
+    一方、日本語と字形が共通する漢字（例: 国・学）は判別できないため検出対象外となる。
+    """
+    found: list[str] = []
+    for char in text:
+        if not _is_cjk_ideograph(char) or char in found:
+            continue
+        try:
+            char.encode("cp932")
+        except UnicodeEncodeError:
+            found.append(char)
+    return found
+
+
+def check_simplified_chinese() -> tuple[str, str]:
+    """日本語成果物に中国語（簡体字）固有の漢字が混入していないかを検査する。"""
+    files = [path for path in _iter_files(CJK_SCAN_DIRS) if path.suffix in CJK_TEXT_SUFFIXES]
+    files.extend(
+        ROOT_DIR / name for name in CJK_SCAN_ROOT_FILES if (ROOT_DIR / name).is_file()
+    )
+    if not files:
+        return "SKIP", "検査対象のテキストファイルが存在しません。"
+
+    findings: list[str] = []
+    for file_path in files:
+        rel_path = file_path.relative_to(ROOT_DIR).as_posix()
+        try:
+            text = file_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            findings.append(f"{rel_path}: UTF-8 として読み込めません")
+            continue
+        except OSError as exc:
+            findings.append(f"{rel_path}: 読み込みエラー ({exc})")
+            continue
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            chars = find_non_japanese_kanji(line)
+            if chars:
+                shown = "".join(chars[:CJK_MAX_CHARS_PER_LINE])
+                findings.append(f"{rel_path}:{lineno} 日本語の標準漢字外の文字を検出「{shown}」")
+
+    if findings:
+        detail = "\n".join(f"  - {item}" for item in findings)
+        return "FAIL", f"中国語（簡体字）混入の疑いを検出:\n{detail}"
+    return "PASS", f"{len(files)} ファイルを検査し、簡体字固有の漢字の混入なし。"
+
+
 def main() -> int:
     """全ゲートチェックを実行し、サマリーと終了コードを返す。"""
     _configure_stdio()
@@ -259,6 +343,7 @@ def main() -> int:
         ("4. Python 静的解析 (ruff)", check_python_lint),
         ("5. Python 単体テスト (pytest)", check_python_tests),
         ("6. dbt モデル構築・データテスト (dbt build)", check_dbt_build),
+        ("7. 中国語（簡体字）混入チェック", check_simplified_chinese),
     ]
 
     has_failure = False

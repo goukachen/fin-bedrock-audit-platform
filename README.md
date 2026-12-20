@@ -194,7 +194,7 @@ AWS アカウントを使用せず、テスト・dbt を含むすべての検証
 # 依存関係（開発用・dbt）をインストール
 uv sync --group dbt
 
-# ローカル事前レビューゲート（6 項目）を実行
+# ローカル事前レビューゲート（7 項目）を実行
 uv run python scripts/pre_review_check.py
 ```
 
@@ -206,6 +206,7 @@ uv run python scripts/pre_review_check.py
 4. ruff による静的解析
 5. pytest による単体テスト（AWS は moto / unittest.mock で模擬し、外部通信なし）
 6. `dbt build`（モデル構築とデータテスト）
+7. 中国語（簡体字）混入チェック（日本語の標準漢字集合に含まれない漢字を README・docs・コード・IaC・dbt・CI 定義から検出）
 
 ### 模擬データの生成と dbt の実行
 
@@ -227,7 +228,7 @@ uv run --group dbt python scripts/run_dbt.py
 
 | ジョブ名 | 検査内容 |
 | :--- | :--- |
-| `quality-gate` | ローカルゲート 6 項目 ＋ `terraform validate`（バックエンド初期化なし） |
+| `quality-gate` | ローカルゲート 7 項目 ＋ `terraform validate`（バックエンド初期化なし） |
 | `iac-scan` | TFLint（Terraform 推奨ルール・AWS ルールセット）＋ Trivy の IaC 設定ミス検査（重大度 MEDIUM 以上で失敗） |
 
 - `main` は直接プッシュを禁止し、Pull Request と両必須チェックの通過をマージ条件としています（管理者にも適用）。
