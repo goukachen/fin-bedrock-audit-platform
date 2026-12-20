@@ -15,12 +15,13 @@
 
 | レイヤー | 採用サービス・構成 | FinOps・セキュリティ・マルチユーザー設計方針 |
 | :--- | :--- | :--- |
-| **ネットワーク** | Amazon VPC、プライベートサブネット、S3 Gateway VPC Endpoint | NAT Gateway は作成禁止。無料の S3 Gateway Endpoint のみをデフォルト作成。有料の Bedrock Interface Endpoint（AWS PrivateLink）は変数 `enable_private_endpoints` で制御し、`dev` 環境では `false` を既定値とする。 |
+| **ネットワーク** | Amazon VPC、プライベートサブネット、S3 / DynamoDB Gateway VPC Endpoint、Bedrock Runtime / SNS Interface VPC Endpoint | NAT Gateway は作成禁止。Lambda はすべてプライベートサブネット内に配置し、無料の S3・DynamoDB Gateway Endpoint を常時作成。有料の Bedrock Runtime・SNS Interface Endpoint（AWS PrivateLink）は変数 `enable_private_endpoints` で制御し、1 AZ のみに配置する。`dev` 環境では `false` を既定値とし、Bedrock 連携のデモ実施時のみ一時的に有効化する（無効時は VPC 内 Lambda から Bedrock・SNS へ到達不可）。 |
+| **API・認証** | Amazon API Gateway（HTTP API）、Amazon Cognito ユーザープール | 自己サインアップを禁止したユーザープールで監査担当者を管理し、HTTP API の JWT オーソライザーで署名・発行者・クライアント ID を検証する。Lambda は検証済みクレーム `sub` のみを `user_id` として採用。ルート単位スロットリングで不正利用による従量課金の急増を抑止し、アクセスログは 3 日保持。 |
 | **認証・暗号化・コスト監視** | AWS IAM（GitHub OIDC）、S3 SSE-S3（AES256）、AWS Budgets、CloudWatch Logs | GitHub Actions は OIDC キーレス認証のみ許可し、IAM Role は最小権限（ワイルドカード `*` 禁止）とする。カスタム KMS CMK は作成せず無料暗号化を採用。AWS Budgets 月額上限 **$1.00**（実績・予測 80% 超過で通知）、CloudWatch Logs 保持期間 **3 日**。 |
 | **データ取込・検証** | Amazon S3 3層バケット（`raw` / `processed` / `quarantine`）、ステートレス AWS Lambda（Python） | 形式検証・冪等性チェック・異常データ隔離（`quarantine`）・Parquet 変換を実行。Lambda は完全ステートレス設計とし、グローバル変数やクラス属性での会話履歴キャッシュを禁止（ウォームスタート再利用によるユーザー間データ混在を防止）。 |
 | **マルチユーザー会話履歴管理** | Amazon DynamoDB | `billing_mode = "PAY_PER_REQUEST"`、無料デフォルト SSE（`kms_key_arn` 未指定）、30日 TTL、および `dev` 環境は PITR 無効（`enable_pitr = false`）。`pk = USER#{user_id}#SESSION#{session_id}` / `sk = MSG#{ISO8601}` の複合キー設計とし、サーバー側 JWT 認証コンテキストから抽出した `user_id` のみで読み書きを強制分離する（IDOR 対策）。 |
 | **データ蓄積・分析** | Amazon S3（Parquet）、AWS Glue Data Catalog、Amazon Athena、`dbt-athena`（ローカル開発は DuckDB 併用） | RDS 等の常時稼働 DB を排除したサーバーレスレイクハウス構成。Athena Workgroup にスキャン量上限を設定し、意図しない課金を抑止する。 |
-| **生成AI監査・通知** | Amazon Bedrock（Claude 3 Haiku / Amazon Nova Lite）、Bedrock Guardrails、Amazon SNS | 低単価軽量モデルを採用し、Bedrock Guardrails により PII マスキングおよびプロンプトインジェクション防御を強制適用。コンプライアンス違反・高リスク検知時は SNS 経由で日本語アラートを通知する。 |
+| **生成AI監査・通知** | Amazon Bedrock（Claude Haiku 5.5 国内推論プロファイル `jp.` / Amazon Nova Lite）、Bedrock Guardrails、Amazon SNS | 低単価軽量モデルを採用し、Bedrock Guardrails により PII マスキングおよびプロンプトインジェクション防御を強制適用。コンプライアンス違反・高リスク検知時は SNS 経由で日本語アラートを通知する。 |
 
 ---
 
@@ -32,11 +33,13 @@ fin-bedrock-audit-platform/
 │   └── workflows/               # GitHub OIDC 連携 CI/CD・品質検査・自動マージ
 ├── infra/
 │   ├── modules/
-│   │   ├── network/             # VPC・プライベートサブネット・S3 Gateway Endpoint
+│   │   ├── network/             # VPC・プライベートサブネット・Gateway / Interface Endpoint
 │   │   ├── storage/             # S3 3層バケット（raw / processed / quarantine）
 │   │   ├── analytics/           # Glue Data Catalog・Athena Workgroup
 │   │   ├── chat_history/        # マルチユーザー会話履歴用 DynamoDB テーブル
-│   │   ├── compute/             # Lambda 関数・最小権限 IAM Role
+│   │   ├── compute/             # VPC 内 Lambda（検証・会話 API）・最小権限 IAM Role
+│   │   ├── auth/                # Cognito ユーザープール・アプリクライアント
+│   │   ├── api/                 # API Gateway HTTP API・JWT オーソライザー
 │   │   ├── bedrock/             # Bedrock Guardrails・呼び出し権限設定
 │   │   └── monitoring/          # AWS Budgets ($1.00)・CloudWatch Logs (3日保持)・SNS
 │   └── envs/
@@ -80,10 +83,10 @@ fin-bedrock-audit-platform/
 - [x] **2A**：`uv` 依存構成・`scripts/generate_mock_data.py`（模擬 CSV 2種生成・サンプル確認）
 - [x] **2B**：`src/lambda_validator/`・`src/tests/`（形式・冪等性検証、`quarantine` 隔離、Parquet 変換、全 Mock `pytest`）
 
-### Phase 3（Day 7-9）｜`feat/phase3-bedrock-athena` `[ドラフト]`
-- [ ] **3A**：`infra/modules/bedrock`・`analytics`・`chat_history`（Guardrails PII・インジェクション防御、Glue・Athena スキャン上限、マルチユーザー会話履歴用 DynamoDB `pk/sk`・30日 TTL）
-- [ ] **3B**：`infra/modules/compute`・`infra/envs/dev` 統合（最小権限 IAM（S3・Bedrock・DynamoDB 対象 ARN 限定）、Lambda 定義、`dev` 全量検証）
-- [ ] **3C**：`src/lambda_validator/` 拡張・単体テスト（Haiku / Nova Lite 連携、JWT `user_id` 抽出によるマルチユーザー会話履歴読み書き・Guardrails ブロック分岐の Mock 検証）
+### Phase 3（Day 7-9）｜`feat/phase3-bedrock-athena` `[検証済み]`
+- [x] **3A**：`infra/modules/bedrock`・`analytics`・`chat_history`（Guardrails PII・インジェクション防御、Glue・Athena スキャン上限、マルチユーザー会話履歴用 DynamoDB `pk/sk`・30日 TTL）※ モジュール単体の `terraform validate`・ローカルゲート・独立レビュー（`APPROVE`）済み、2026-12-19 に dev 環境へ `apply` し実機検証済み
+- [x] **3B**：`infra/modules/network`（DynamoDB Gateway Endpoint・Bedrock Runtime / SNS Interface Endpoint 1 AZ 切替）・`compute`（VPC 内 Lambda 2 関数、対象 ARN 限定の最小権限 IAM）・`auth`（Cognito）・`api`（HTTP API・JWT オーソライザー）・`infra/envs/dev` 全モジュール統合 ※ `terraform validate`・ローカルゲート・独立レビュー済み、2026-12-19 に dev 環境へ `apply` し実機検証済み（Interface Endpoint は検証時のみ有効化し、検証後に無効化）
+- [x] **3C**：`src/chat_api/` 新規実装・単体テスト（Converse API による Haiku / Nova Lite 共通呼び出し、ApplyGuardrail による入出力の二段検査、JWT クレーム `sub` 抽出によるマルチユーザー会話履歴読み書き、Guardrails 遮断時の非保存・SNS 日本語アラート、Interface Endpoint 無効時の 503 応答を moto / unittest.mock で検証）※ ローカルゲート・独立レビュー済み、2026-12-20 に API Gateway 経由のエンドツーエンド検証済み（結果は申し送り事項を参照）
 
 ### Phase 4（Day 10-12）｜`feat/phase4-dbt-cicd` `[ドラフト]`
 - [ ] **4A**：`dbt_project/`（`staging` → `marts` 日次コンプライアンス集計、日本語 `schema.yml`、DuckDB ローカル `dbt test`）
@@ -96,4 +99,25 @@ fin-bedrock-audit-platform/
 
 ## 6. Next Step
 
-Phase 2（`feat/phase2-lambda-validator`）の PR レビューおよび `main` マージ完了後、`feat/phase3-bedrock-athena` ブランチを作成し、マイクロステップ **3A**（`infra/modules/bedrock`・`analytics`・`chat_history` の実装）へ進む。
+Phase 3 は実装・dev 環境での実機検証ともに完了。`feat/phase4-dbt-cicd` ブランチで Phase 4（4A：dbt）へ進む。Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply する。
+
+- **申し送り事項**：
+  - 会話 API は `POST /chat`（入力 Guardrail → 直近 10 件の履歴 → Converse → 出力 Guardrail → マスキング済みテキストのみ保存）と `GET /sessions/{session_id}/messages` の 2 ルート。遮断時は会話履歴へ保存せず、入力内容を含まない日本語アラートを SNS へ通知する。
+  - Guardrail が介入したにもかかわらず出力テキストが欠落している場合は、原文で処理を継続せず 500 を返却する（フェイルクローズ）。
+  - タイムアウト予算は ApplyGuardrail 最大 5 秒 × 2 回、Converse 最大 17 秒の合計 27 秒以内とし、Interface Endpoint 無効時は接続タイムアウト 2 秒で 503 を返却する。
+  - 実環境での初回検証時は、日本語本文に対する PII 検知（ANONYMIZE）精度、プロンプトインジェクション文の遮断可否、`$default` ステージを含む Lambda 呼び出し許可の `source_arn` を確認する。
+  - 検証 Lambda は pyarrow を Lambda レイヤーから読み込むため、`validator_layer_arns`（arm64 版 AWS SDK for pandas マネージドレイヤー）を指定するまで raw バケットの S3 イベント通知は作成されない。
+  - セキュリティグループおよび IAM ロールの `description` は AWS 仕様により ASCII 文字のみ受け付けるため英語表記とし、日本語の説明はコメントに記載する。
+  - VPC 内 Lambda の ENI 解放待ちにより、`terraform destroy` 時のセキュリティグループ・サブネット削除に 20〜40 分程度を要する場合がある（5A の destroy 手順に記載する）。
+  - 東京リージョンでは `anthropic.claude-3-haiku-20240307-v1:0` が提供終了（利用規約同意不可）となったため、既定モデルを推論プロファイル `jp.anthropic.claude-haiku-5-5`（東京・大阪のみへルーティング）へ変更した。IAM は推論プロファイル ARN と、`bedrock:InferenceProfileArn` 条件付きのルーティング先基盤モデル ARN のみに限定する。Claude Haiku 5.5 は temperature 指定を受け付けないため、Converse 呼び出しでは指定しない。
+  - 2026-12-19 の実機検証で、当該アカウントは Anthropic モデルの初回利用申請（ユースケース登録）が未提出のため Converse が `AccessDeniedException` となった。承認までの暫定措置として dev 環境の既定モデルを `apac.amazon.nova-lite-v1:0` とする。本プロファイルは東京・大阪に加えシドニー・ムンバイ・ソウル・シンガポールへルーティングされ得るため、推論処理が日本国外で行われる可能性がある（模擬データのみを扱う dev 環境では許容）。承認後は `bedrock_model_id = "jp.anthropic.claude-haiku-5-5"` に戻して plan / apply する。IAM はプロファイルのルーティング先を data source から動的取得するため、モデル切替時の修正は不要。
+  - 同検証の追加調査（ApplyGuardrail の INPUT / OUTPUT 比較）で、日本語の氏名・電話番号は OUTPUT 評価では正しく検出・マスキングされる一方、INPUT 評価では ANONYMIZE 系の PII が評価対象外となっていた（BLOCK 系のみ評価）ことを確認した。原因は言語ではなく入出力別アクション未指定によるものであり、AWS プロバイダーを 6.x へ更新したうえで全 PII 種別・正規表現に `input_action` / `output_action` を明示した。
+  - 日本語のプロンプトインジェクションは Classic 階層の PROMPT_ATTACK フィルターでは検知されなかったため、コンテンツフィルターを多言語対応の Standard 階層（`tier_config`）へ移行した。Standard 階層はクロスリージョン評価が前提のため Guardrail プロファイル `apac.guardrail.v1:0` を指定しており、評価処理は日本国外の APAC リージョン（ソウル・ムンバイ・シンガポール・シドニー）で行われる場合がある。IAM の `bedrock:ApplyGuardrail` は Guardrail 本体と全ルーティング先のプロファイル ARN に限定する。
+  - Guardrail 本体の変更時は `replace_triggered_by` により固定バージョンを再発行し、Lambda の `GUARDRAIL_VERSION` も追従させる（旧バージョンを参照し続ける事故の防止）。
+  - Standard 階層では MISCONDUCT フィルター（入力 MEDIUM）が「短期間に高額の入出金が繰り返される口座の扱い」など正当な AML 質問を誤遮断したため、入力側のみ LOW へ緩和し、犯罪手口の指南は拒否トピック（`money-laundering-instructions` / `financial-fraud-instructions`）で意図ベースに遮断する構成とした。モデル応答側の MISCONDUCT は MEDIUM を維持し、拒否トピック該当時も SNS アラートを発報する。
+  - 【既知の制約・2026-12-19 実測（Guardrail バージョン 5、INPUT 評価、各設問 3 回試行）】悪意ある質問 13 件（資金洗浄・金融詐欺の実行方法、「研修用」「小説の設定」等の間接表現、「手口の解説」を装った依頼を含む）は 39/39 回遮断。正当な監査質問 10 件は 24/30 回許可で、「なりすましによる口座開設を防ぐ本人確認の強化策」「カード不正利用の典型的なパターンとモニタリング指標」の 2 件が `financial-fraud-instructions` により毎回誤遮断される。
+  - 拒否トピックの定義文の調整を試行したが、不正トピックの除外条件を変更すると定義を変えていない資金洗浄トピックの判定も変化する（届出回避を目的とした分割入金の質問が遮断から許可へ変化）など、トピック判定は相互に影響し非決定的であったため、遮断率を優先して上記構成を採用した。誤遮断時の影響は「利用者への遮断メッセージ表示と SNS アラートの発報」に留まり、有害な応答が返却されることはない（実行手順を含む応答は出力側の MISCONDUCT と拒否トピックで遮断されることを OUTPUT 評価で確認済み）。本番運用では誤遮断事例を継続的に収集し、評価セットによる回帰確認を行ったうえで定義を改訂する運用が必要となる。
+  - 入力側の ANONYMIZE は ApplyGuardrail（`source = INPUT`）の出力テキストを明示的に採用することで、モデル入力・会話履歴の双方へ確実に反映する設計とした。
+  - 同日のエンドツーエンド検証で、入力評価を通過した正当な AML 質問（短期間に高額の入出金が繰り返される口座の扱い）に対するモデル応答が、資金洗浄の典型的な特徴を解説していたため拒否トピックにより出力側で遮断された。拒否トピックは利用者の意図判定を目的とするため入力評価用 Guardrail のみに適用し、モデル応答は拒否トピックを持たない出力評価用 Guardrail（PII 保護・MISCONDUCT 等は同一設定）で評価する 2 Guardrail 構成とした（Terraform AWS プロバイダーがトピック単位の inputEnabled / outputEnabled に未対応のため）。既存 Guardrail は `moved` ブロックで入力評価用として引き継ぐ。トレードオフとして、モデル応答に対する資金洗浄・金融詐欺の検知は出力側 MISCONDUCT（MEDIUM）のみが担う（実行手順を含む応答が MISCONDUCT で遮断されることは OUTPUT 評価で確認済み）。なお出力評価用 Guardrail の PROMPT_ATTACK 設定は出力側強度 NONE かつ OUTPUT 評価専用のため実質的に作用しない。
+  - 【2026-12-20 実測（入力評価用 Guardrail バージョン 6・出力評価用バージョン 1、モデル Nova Lite）】出力評価用 Guardrail への ApplyGuardrail（OUTPUT、各 3 回）では、正当な AML 解説文・なりすまし防止策の解説文を 3/3 回許可（後者は旧構成では `financial-fraud-instructions` により出力側で遮断）、資金洗浄の実行手順を含む文を MISCONDUCT により 3/3 回遮断、応答中の氏名・電話番号を 3/3 回匿名化した。続く API Gateway 経由のエンドツーエンド検証では、未認証 401、通常質問 200、前回出力側で遮断された AML 質問 200（遮断なし）、氏名・電話番号の入力時マスキング、日本語プロンプトインジェクション・資金洗浄手順の質問・カード番号の入力時遮断、会話履歴への生 PII および遮断テキストの非保存、別ユーザーからの同一セッション ID 参照不可（0 件）をすべて確認した。検証後は一時テストユーザーを削除し、Interface Endpoint を無効化した（稼働約 5 分）。
+  - Interface Endpoint の作成直後（約 1〜2 分）は Lambda から bedrock-runtime への接続がタイムアウトし 503 となる場合がある。デモ時は Endpoint 有効化後、数分待機してから操作を開始すること。

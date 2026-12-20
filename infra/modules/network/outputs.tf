@@ -23,12 +23,22 @@ output "s3_gateway_endpoint_id" {
   value       = aws_vpc_endpoint.s3.id
 }
 
-output "bedrock_interface_endpoint_id" {
-  description = "Bedrock Runtime Interface VPC Endpoint の ID（無効時は null）"
-  value       = var.enable_private_endpoints ? aws_vpc_endpoint.bedrock_runtime[0].id : null
+output "dynamodb_gateway_endpoint_id" {
+  description = "作成された無料 DynamoDB Gateway VPC Endpoint の ID"
+  value       = aws_vpc_endpoint.dynamodb.id
 }
 
-output "bedrock_endpoint_security_group_id" {
-  description = "Bedrock Interface Endpoint 用セキュリティグループの ID（無効時は null）"
-  value       = var.enable_private_endpoints ? aws_security_group.bedrock_endpoint[0].id : null
+output "gateway_endpoint_prefix_list_ids" {
+  description = "Gateway Endpoint（S3・DynamoDB）のマネージドプレフィックスリスト ID 一覧（Lambda セキュリティグループの送信先限定用）"
+  value       = [aws_vpc_endpoint.s3.prefix_list_id, aws_vpc_endpoint.dynamodb.prefix_list_id]
+}
+
+output "interface_endpoint_ids" {
+  description = "Interface VPC Endpoint ID のマップ（サービス名 => ID、無効時は空マップ）"
+  value       = { for k, v in aws_vpc_endpoint.interface : k => v.id }
+}
+
+output "interface_endpoint_security_group_id" {
+  description = "Interface Endpoint 共通セキュリティグループの ID（無効時は null）"
+  value       = var.enable_private_endpoints ? aws_security_group.interface_endpoints[0].id : null
 }

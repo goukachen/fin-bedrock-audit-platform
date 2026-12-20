@@ -18,7 +18,18 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 SCAN_DIRS = ("infra", "src", "dbt_project", "scripts")
-EXCLUDED_DIRS = {".git", ".venv", "__pycache__", ".terraform", ".pytest_cache", ".ruff_cache"}
+EXCLUDED_DIRS = {
+    ".git",
+    ".venv",
+    "__pycache__",
+    ".terraform",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".build",
+}
+# デプロイ後にローカル生成される Git 管理対象外の成果物（.gitignore 済み）。
+# 実リソースの ARN（Account ID を含む）を保持するのが正常なため走査対象外とする
+EXCLUDED_FILE_GLOBS = ("*.tfstate", "*.tfstate.*", "*.tfplan", "terraform.tfvars")
 
 AWS_ACCESS_KEY_RE = re.compile(r"AKIA[0-9A-Z]{16}")
 AWS_ACCOUNT_ID_RE = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
@@ -46,6 +57,8 @@ def _iter_files(base_dirs: tuple[str, ...], suffix: str | None = None) -> list[P
             if any(part in EXCLUDED_DIRS for part in path.parts):
                 continue
             if not path.is_file():
+                continue
+            if any(path.match(pattern) for pattern in EXCLUDED_FILE_GLOBS):
                 continue
             if suffix is not None and path.suffix != suffix:
                 continue

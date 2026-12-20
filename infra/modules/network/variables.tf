@@ -30,9 +30,31 @@ variable "private_subnet_cidrs" {
 }
 
 variable "enable_private_endpoints" {
-  description = "有料の Bedrock Runtime Interface VPC Endpoint（AWS PrivateLink）を有効化するフラグ（dev 環境ではコスト最適化のため false を既定値とする）"
+  description = "有料の Interface VPC Endpoint（AWS PrivateLink：Bedrock Runtime・SNS）を有効化するフラグ（dev 環境ではコスト最適化のため false を既定値とし、デモ実施時のみ true とする）"
   type        = bool
   default     = false
+}
+
+variable "interface_endpoint_services" {
+  description = "Interface VPC Endpoint を作成する AWS サービス名の一覧（com.amazonaws.<region>. 以降の部分）"
+  type        = list(string)
+  default     = ["bedrock-runtime", "sns"]
+
+  validation {
+    condition     = alltrue([for s in var.interface_endpoint_services : contains(["bedrock-runtime", "sns"], s)])
+    error_message = "不要な有料エンドポイントの作成を防ぐため、interface_endpoint_services には bedrock-runtime または sns のみ指定できます。"
+  }
+}
+
+variable "interface_endpoint_az_count" {
+  description = "Interface VPC Endpoint を配置する AZ 数（時間課金は AZ 単位のため dev 環境は 1 AZ を既定値とする）"
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.interface_endpoint_az_count >= 1
+    error_message = "interface_endpoint_az_count は 1 以上を指定してください。"
+  }
 }
 
 variable "tags" {
