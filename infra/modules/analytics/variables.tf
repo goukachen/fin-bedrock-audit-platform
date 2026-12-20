@@ -58,7 +58,7 @@ variable "transactions_prefix" {
 }
 
 variable "partition_projection_start_date" {
-  description = "dt パーティション射影の開始日（yyyy-MM-dd 形式、終了日は常に当日）"
+  description = "dt パーティション射影の開始日（yyyy-MM-dd 形式、終了日は UTC 基準の翌日）"
   type        = string
   default     = "2024-01-01"
 

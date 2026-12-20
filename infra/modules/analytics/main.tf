@@ -61,7 +61,8 @@ resource "aws_glue_catalog_table" "transactions" {
     "projection.dt.type"   = "date"
     "projection.dt.format" = "yyyy-MM-dd"
     # 日付として解釈できない dt=unknown パーティションは射影対象外となり、集計から自動除外される
-    "projection.dt.range"         = "${var.partition_projection_start_date},NOW"
+    # 射影上限の NOW は UTC 基準のため、JST 0〜9 時に取り込んだ当日分も参照できるよう翌日まで許容する
+    "projection.dt.range"         = "${var.partition_projection_start_date},NOW+1DAYS"
     "projection.dt.interval"      = "1"
     "projection.dt.interval.unit" = "DAYS"
     "storage.location.template"   = "${local.transactions_s3_uri}dt=$${dt}/"
@@ -147,7 +148,8 @@ resource "aws_glue_catalog_table" "quarantine" {
     "projection.dt.type"     = "date"
     "projection.dt.format"   = "yyyy-MM-dd"
     # 日付として解釈できない dt=unknown パーティションは射影対象外（取込元側との件数突合で不整合として検知される）
-    "projection.dt.range"         = "${var.partition_projection_start_date},NOW"
+    # 射影上限の NOW は UTC 基準のため、JST 0〜9 時に取り込んだ当日分も参照できるよう翌日まで許容する
+    "projection.dt.range"         = "${var.partition_projection_start_date},NOW+1DAYS"
     "projection.dt.interval"      = "1"
     "projection.dt.interval.unit" = "DAYS"
     "storage.location.template"   = "${local.quarantine_s3_uri}dt=$${dt}/"
