@@ -96,14 +96,14 @@ fin-bedrock-audit-platform/
 - [x] **4A**：`dbt_project/`（`staging` → `marts` 日次コンプライアンス集計、日本語 `schema.yml`、DuckDB ローカル `dbt test`）※ `scripts/build_local_lake.py` で検証 Lambda と同一規則のローカルデータレイクを構築し、staging 3 モデル・marts 2 モデル・データテスト 20 件（件数突合テストを含む）が通過。ローカルゲートの 6 項目目として `dbt build` を組み込み、独立レビュー（`APPROVE`）済み
 - [x] **4B**：`.github/workflows/ci-gate.yml`（main 向け PR で必須チェック `quality-gate`：ローカルゲート 6 項目＋`terraform validate`、`iac-scan`：TFLint（推奨ルール・AWS ルールセット）＋Trivy 設定ミス検査（重大度 MEDIUM 以上で失敗））※ サードパーティ Action はコミット SHA 固定・読み取り専用権限。PR #8 の CI で両ジョブの通過を確認し、独立レビュー（`APPROVE`）済み。当初計画からの変更点：日本語 AI 品質レビューは GitHub Models ではなく DashScope（`qwen4-max`）を使用し、マージ判定には用いない。自動マージはワークフローで自動有効化せず、利用者が PR ごとに手動で有効化する（これを人手承認とみなす）。GitHub OIDC は Terraform state がローカル管理でありリモートバックエンドがないため見送り（CI では plan / apply を実行しない）。Reviewdog は PR コメント連携が必須でないため未採用
 
-### Phase 5（Day 13-14）｜`feat/phase5-japanese-docs` `[実装済み・未検証]`
-- [x] **5A**：日本語ポートフォリオ文書（`README.md`・`docs/basic_design.md`・`docs/parameter_sheet.md`・中国語混入チェック・`terraform destroy` 手順整理）※ README は面接官向けに目的・アーキテクチャ・FinOps・セキュリティ・ローカル実行手順・CI・既知の制約を記載。基本設計書は 9.5 節に安全な削除手順（事前確認、`force_destroy` の state 反映、ENI 解放待ち、事後確認）を記載。パラメータシートは Terraform 変数を `variables.tf` / `infra/envs/dev/main.tf` から機械的に抽出し、AWS アカウント ID は `<AWS_ACCOUNT_ID>` とマスキング。中国語混入チェックはローカルゲートの 7 項目目として自動化し（cp932 で符号化できない CJK 統合漢字を検出）、単体テスト追加・独立レビュー（`APPROVE`）済み。PR の必須チェック通過を確認後にマージする（AWS 環境の変更なし）
+### Phase 5（Day 13-14）｜`feat/phase5-japanese-docs` `[検証済み]`
+- [x] **5A**：日本語ポートフォリオ文書（`README.md`・`docs/basic_design.md`・`docs/parameter_sheet.md`・中国語混入チェック・`terraform destroy` 手順整理）※ README は面接官向けに目的・アーキテクチャ・FinOps・セキュリティ・ローカル実行手順・CI・既知の制約を記載。基本設計書は 9.5 節に安全な削除手順（事前確認、`force_destroy` の state 反映、ENI 解放待ち、事後確認）を記載。パラメータシートは Terraform 変数を `variables.tf` / `infra/envs/dev/main.tf` から機械的に抽出し、AWS アカウント ID は `<AWS_ACCOUNT_ID>` とマスキング。中国語混入チェックはローカルゲートの 7 項目目として自動化し（cp932 で符号化できない CJK 統合漢字を検出）、単体テスト追加・独立レビュー（`APPROVE`）済み。PR #9 で必須チェック（`quality-gate` / `iac-scan`）の通過を確認し、main へマージ済み（AWS 環境の変更なし）
 
 ---
 
 ## 6. Next Step
 
-Phase 1〜4 は main へマージ済み（4A：PR #7、4B：PR #8）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。Phase 5A（日本語ポートフォリオ文書・中国語混入チェック・削除手順）は `feat/phase5-japanese-docs` の PR で必須チェックの通過を確認してマージする。マージ後の残作業は次のとおり。
+Phase 1〜5 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A：PR #9）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。2 週間の開発計画の範囲は完了しており、残作業は次のとおり。
 
 1. Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply し、エンドツーエンド検証を再実施する（未反映の Lambda パッケージ変更も同時に反映される）。
 2. ポートフォリオの公開終了時、または長期間利用しない場合は、`docs/basic_design.md` 9.5 節の手順で `terraform destroy` を実施する（実行前に変更内容・費用の確認と承認を得る）。
