@@ -46,7 +46,7 @@ jobs:
       - name: Python 依存関係（開発用・dbt）をインストール
         run: uv sync --group dbt --locked
 
-      # 認証情報スキャン・FinOps 禁止リソース・terraform fmt・ruff・pytest・dbt build の 6 項目
+      # 認証情報スキャン・FinOps 禁止リソース・terraform fmt・ruff・pytest・dbt build・中国語（簡体字）混入チェックの 7 項目
       - name: ローカル事前レビューゲートを実行
         run: uv run python scripts/pre_review_check.py
 

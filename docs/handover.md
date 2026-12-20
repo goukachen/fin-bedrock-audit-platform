@@ -49,7 +49,8 @@ fin-bedrock-audit-platform/
 │   └── tests/                   # moto / unittest.mock による完全オフライン単体テスト
 ├── dbt_project/                 # staging → marts 日次コンプライアンス集計モデル（DuckDB でローカル検証）
 ├── scripts/                     # ローカル品質ゲート・模擬データ生成・ローカルデータレイク構築・dbt 実行ラッパー
-└── docs/                        # 引き継ぎ書・基本設計書・パラメータシート
+├── docs/                        # 引き継ぎ書・基本設計書・パラメータシート
+└── README.md                    # 面接官向けポートフォリオ概要
 ```
 
 ---
@@ -88,20 +89,29 @@ fin-bedrock-audit-platform/
 - [x] **3B**：`infra/modules/network`（DynamoDB Gateway Endpoint・Bedrock Runtime / SNS Interface Endpoint 1 AZ 切替）・`compute`（VPC 内 Lambda 2 関数、対象 ARN 限定の最小権限 IAM）・`auth`（Cognito）・`api`（HTTP API・JWT オーソライザー）・`infra/envs/dev` 全モジュール統合 ※ `terraform validate`・ローカルゲート・独立レビュー済み、2026-12-19 に dev 環境へ `apply` し実機検証済み（Interface Endpoint は検証時のみ有効化し、検証後に無効化）
 - [x] **3C**：`src/chat_api/` 新規実装・単体テスト（Converse API による Haiku / Nova Lite 共通呼び出し、ApplyGuardrail による入出力の二段検査、JWT クレーム `sub` 抽出によるマルチユーザー会話履歴読み書き、Guardrails 遮断時の非保存・SNS 日本語アラート、Interface Endpoint 無効時の 503 応答を moto / unittest.mock で検証）※ ローカルゲート・独立レビュー済み、2026-12-20 に API Gateway 経由のエンドツーエンド検証済み（結果は申し送り事項を参照）
 
-### Phase 4（Day 10-12）｜`feat/phase4-dbt-cicd`（4A）・`feat/phase4b-ci-gate`（4B）`[ドラフト]`
+### Phase 4（Day 10-12）｜`feat/phase4-dbt-cicd`（4A）・`feat/phase4b-ci-gate`（4B）`[検証済み]`
+
+4A は PR #7、4B は PR #8 で main へマージ済み。マージ後に main のブランチ保護（必須ステータスチェック `quality-gate` / `iac-scan`、Pull Request 必須・承認者数 0、管理者にも適用、直接プッシュ禁止）を設定し、リポジトリ設定で自動マージの許可とマージ後のブランチ自動削除を有効化した。
+
 - [x] **4A**：`dbt_project/`（`staging` → `marts` 日次コンプライアンス集計、日本語 `schema.yml`、DuckDB ローカル `dbt test`）※ `scripts/build_local_lake.py` で検証 Lambda と同一規則のローカルデータレイクを構築し、staging 3 モデル・marts 2 モデル・データテスト 20 件（件数突合テストを含む）が通過。ローカルゲートの 6 項目目として `dbt build` を組み込み、独立レビュー（`APPROVE`）済み
 - [x] **4B**：`.github/workflows/ci-gate.yml`（main 向け PR で必須チェック `quality-gate`：ローカルゲート 6 項目＋`terraform validate`、`iac-scan`：TFLint（推奨ルール・AWS ルールセット）＋Trivy 設定ミス検査（重大度 MEDIUM 以上で失敗））※ サードパーティ Action はコミット SHA 固定・読み取り専用権限。PR #8 の CI で両ジョブの通過を確認し、独立レビュー（`APPROVE`）済み。当初計画からの変更点：日本語 AI 品質レビューは GitHub Models ではなく DashScope（`qwen4-max`）を使用し、マージ判定には用いない。自動マージはワークフローで自動有効化せず、利用者が PR ごとに手動で有効化する（これを人手承認とみなす）。GitHub OIDC は Terraform state がローカル管理でありリモートバックエンドがないため見送り（CI では plan / apply を実行しない）。Reviewdog は PR コメント連携が必須でないため未採用
 
-### Phase 5（Day 13-14）｜`feat/phase5-japanese-docs` `[ドラフト]`
-- [ ] **5A**：日本語ポートフォリオ文書（`README.md`・`docs/basic_design.md`・`docs/parameter_sheet.md`・中国語混入チェック・`terraform destroy` 手順整理）
+### Phase 5（Day 13-14）｜`feat/phase5-japanese-docs` `[実装済み・未検証]`
+- [x] **5A**：日本語ポートフォリオ文書（`README.md`・`docs/basic_design.md`・`docs/parameter_sheet.md`・中国語混入チェック・`terraform destroy` 手順整理）※ README は面接官向けに目的・アーキテクチャ・FinOps・セキュリティ・ローカル実行手順・CI・既知の制約を記載。基本設計書は 9.5 節に安全な削除手順（事前確認、`force_destroy` の state 反映、ENI 解放待ち、事後確認）を記載。パラメータシートは Terraform 変数を `variables.tf` / `infra/envs/dev/main.tf` から機械的に抽出し、AWS アカウント ID は `<AWS_ACCOUNT_ID>` とマスキング。中国語混入チェックはローカルゲートの 7 項目目として自動化し（cp932 で符号化できない CJK 統合漢字を検出）、単体テスト追加・独立レビュー（`APPROVE`）済み。PR の必須チェック通過を確認後にマージする（AWS 環境の変更なし）
 
 ---
 
 ## 6. Next Step
 
-Phase 4A（dbt）は main へマージ済み。Phase 4B（CI 品質ゲート）は PR #8 で両必須チェックの通過を確認済み。マージ後に main のブランチ保護（必須ステータスチェック `quality-gate` / `iac-scan`、直接プッシュ禁止）を設定し、Phase 5（日本語ドキュメント整備）へ進む。Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply する。
+Phase 1〜4 は main へマージ済み（4A：PR #7、4B：PR #8）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。Phase 5A（日本語ポートフォリオ文書・中国語混入チェック・削除手順）は `feat/phase5-japanese-docs` の PR で必須チェックの通過を確認してマージする。マージ後の残作業は次のとおり。
+
+1. Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply し、エンドツーエンド検証を再実施する（未反映の Lambda パッケージ変更も同時に反映される）。
+2. ポートフォリオの公開終了時、または長期間利用しない場合は、`docs/basic_design.md` 9.5 節の手順で `terraform destroy` を実施する（実行前に変更内容・費用の確認と承認を得る）。
+3. 開発完了時に、`AGENTS.md` の「開発期臨時例外」（`feat/*` ブランチへの確認なしプッシュ）を利用者が削除する。
+4. 改善候補（リモートバックエンド・GitHub OIDC、SNS トピックの分割、本番相当環境の追加）は `docs/basic_design.md` 10.2 節を参照。
 
 - **申し送り事項**：
+  - 【中国語混入チェック（Phase 5A）】ローカルゲートは 7 項目となり、7 項目目で README・docs・コード・IaC・dbt・CI 定義に含まれる「cp932（JIS X 0208 および Windows-31J 拡張）で符号化できない CJK 統合漢字」を検出する。簡体字固有の字形は検出できるが、日本語と字形が共通する漢字は判別できないためレビューで補完する。`AGENTS.md` は開発者向け規約のため対象外。テストで簡体字を扱う場合はソースに直接記述せず Unicode エスケープで表現すること。
   - 【CI 品質ゲート（Phase 4B）】必須チェック名は `quality-gate` と `iac-scan` で、ブランチ保護が名称で参照するためジョブ名を変更しないこと。必須チェックはドキュメントのみの PR でも結果を報告する必要があるため、`paths` フィルタを設定しない。`.terraform.lock.hcl` は未コミットのため、CI の `terraform init` は制約範囲内の最新プロバイダーを取得する（validate 用途として許容）。
   - 【Trivy の除外方針】除外は `.trivyignore` の一括指定ではなく、該当リソース直前のインラインコメント（`#trivy:ignore:<チェック ID>`）に理由を併記して行う。現在の除外は AWS-0132（SSE-S3・CMK 不使用）、AWS-0095（Budgets 発行のため SNS トピック非暗号化）、AWS-0090（S3 バージョニング）、AWS-0024（DynamoDB PITR）、AWS-0178（VPC フローログ）の 5 種で、いずれも FinOps 方針に基づく dev 環境の意図的なトレードオフである。S3 パブリックアクセス遮断の欠落、IAM のワイルドカード権限、セキュリティグループの 0.0.0.0/0 インバウンドは除外禁止とする。
   - 【本番相当環境の追加時】上記の除外は環境を区別しないため、本番相当環境では `enable_versioning` / `enable_pitr` を true とし、値に応じた除外（`#trivy:ignore:<ID>[attr=value]`）または変数の validation で無効のまま通過しないようにすること。取込元データ（raw 層）にはバージョニングに加え、監査証跡としての S3 Object Lock の採用を検討する。
@@ -117,7 +127,7 @@ Phase 4A（dbt）は main へマージ済み。Phase 4B（CI 品質ゲート）�
   - 実環境での初回検証時は、日本語本文に対する PII 検知（ANONYMIZE）精度、プロンプトインジェクション文の遮断可否、`$default` ステージを含む Lambda 呼び出し許可の `source_arn` を確認する。
   - 検証 Lambda は pyarrow を Lambda レイヤーから読み込むため、`validator_layer_arns`（arm64 版 AWS SDK for pandas マネージドレイヤー）を指定するまで raw バケットの S3 イベント通知は作成されない。
   - セキュリティグループおよび IAM ロールの `description` は AWS 仕様により ASCII 文字のみ受け付けるため英語表記とし、日本語の説明はコメントに記載する。
-  - VPC 内 Lambda の ENI 解放待ちにより、`terraform destroy` 時のセキュリティグループ・サブネット削除に 20〜40 分程度を要する場合がある（5A の destroy 手順に記載する）。
+  - VPC 内 Lambda の ENI 解放待ちにより、`terraform destroy` 時のセキュリティグループ・サブネット削除に 20〜40 分程度を要する場合がある（手順は `docs/basic_design.md` 9.5 節に記載）。
   - 東京リージョンでは `anthropic.claude-3-haiku-20240307-v1:0` が提供終了（利用規約同意不可）となったため、既定モデルを推論プロファイル `jp.anthropic.claude-haiku-5-5`（東京・大阪のみへルーティング）へ変更した。IAM は推論プロファイル ARN と、`bedrock:InferenceProfileArn` 条件付きのルーティング先基盤モデル ARN のみに限定する。Claude Haiku 5.5 は temperature 指定を受け付けないため、Converse 呼び出しでは指定しない。
   - 2026-12-19 の実機検証で、当該アカウントは Anthropic モデルの初回利用申請（ユースケース登録）が未提出のため Converse が `AccessDeniedException` となった。承認までの暫定措置として dev 環境の既定モデルを `apac.amazon.nova-lite-v1:0` とする。本プロファイルは東京・大阪に加えシドニー・ムンバイ・ソウル・シンガポールへルーティングされ得るため、推論処理が日本国外で行われる可能性がある（模擬データのみを扱う dev 環境では許容）。承認後は `bedrock_model_id = "jp.anthropic.claude-haiku-5-5"` に戻して plan / apply する。IAM はプロファイルのルーティング先を data source から動的取得するため、モデル切替時の修正は不要。
   - 同検証の追加調査（ApplyGuardrail の INPUT / OUTPUT 比較）で、日本語の氏名・電話番号は OUTPUT 評価では正しく検出・マスキングされる一方、INPUT 評価では ANONYMIZE 系の PII が評価対象外となっていた（BLOCK 系のみ評価）ことを確認した。原因は言語ではなく入出力別アクション未指定によるものであり、AWS プロバイダーを 6.x へ更新したうえで全 PII 種別・正規表現に `input_action` / `output_action` を明示した。

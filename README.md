@@ -1,0 +1,279 @@
+# fin-bedrock-audit-platform
+
+**金融取引データ統合・AWS Bedrock コンプライアンス監査基盤**
+
+[![CI Quality Gate](https://github.com/goukachen/fin-bedrock-audit-platform/actions/workflows/ci-gate.yml/badge.svg)](https://github.com/goukachen/fin-bedrock-audit-platform/actions/workflows/ci-gate.yml)
+
+金融機関における「日次取引データの取込・品質検証」「監査向け集計」「生成 AI を用いた監査担当者向け問い合わせ」の 3 業務を、AWS のサーバーレスサービスのみで構成したポートフォリオです。
+Terraform による IaC で再現可能に構築し、常時課金リソースを排除した **月額 $1.00 以内（ニアゼロコスト）** の運用を前提としています。
+
+> 本リポジトリで扱うデータはすべて `Faker("ja_JP")` で生成した架空データです。実在の個人・口座・取引は含みません。
+
+---
+
+## 目次
+
+1. [背景と目的](#1-背景と目的)
+2. [アーキテクチャ](#2-アーキテクチャ)
+3. [主要機能](#3-主要機能)
+4. [FinOps（ニアゼロコスト設計）](#4-finopsニアゼロコスト設計)
+5. [セキュリティ・マルチユーザー分離](#5-セキュリティマルチユーザー分離)
+6. [ローカル実行手順](#6-ローカル実行手順)
+7. [CI 品質ゲート](#7-ci-品質ゲート)
+8. [AWS へのデプロイと削除](#8-aws-へのデプロイと削除)
+9. [既知の制約](#9-既知の制約)
+10. [ドキュメント一覧](#10-ドキュメント一覧)
+
+---
+
+## 1. 背景と目的
+
+金融機関のデータ基盤では、次の要件を同時に満たすことが求められます。
+
+- 取込データの品質検証と異常データの隔離、および件数の突合による証跡確保
+- 個人情報（氏名・電話番号・カード番号等）の保護と、生成 AI へのプロンプトインジェクション対策
+- 複数の監査担当者が同一基盤を利用する際の、会話履歴の厳格な分離（IDOR 対策）
+- 最小権限の IAM、暗号化、ログ保持期間の統制
+- クラウド費用の予測可能性（検証環境の放置による課金事故の防止）
+
+本プロジェクトは、これらを **実務水準の設計判断とトレードオフの記録を含めて** 再現することを目的としています。設計判断の経緯や実機検証の結果は [`docs/handover.md`](docs/handover.md) に時系列で記録しています。
+
+### 技術スタック
+
+| 分類 | 採用技術 |
+| :--- | :--- |
+| IaC | Terraform（AWS プロバイダー 6.x）、TFLint、Trivy |
+| データ取込・検証 | AWS Lambda（Python 3.12・arm64）、Amazon S3、pyarrow |
+| 分析 | AWS Glue Data Catalog、Amazon Athena、dbt（ローカルは dbt-duckdb） |
+| 生成 AI | Amazon Bedrock（Converse API）、Bedrock Guardrails（Standard 階層） |
+| API・認証 | Amazon API Gateway（HTTP API）、Amazon Cognito、Amazon DynamoDB |
+| 監視・通知 | AWS Budgets、Amazon CloudWatch Logs、Amazon SNS |
+| 開発環境 | uv、ruff、pytest、moto、GitHub Actions |
+
+---
+
+## 2. アーキテクチャ
+
+```mermaid
+flowchart LR
+    subgraph Ingest["データ取込・検証"]
+        CSV["日次取引 CSV"] --> RAW[("S3 raw")]
+        RAW -- "S3 イベント通知" --> VAL["検証 Lambda<br/>（VPC 内）"]
+        VAL -- "正常データ（Parquet）" --> PROC[("S3 processed")]
+        VAL -- "異常データ（理由付き CSV）" --> QUA[("S3 quarantine")]
+    end
+
+    subgraph Analytics["分析"]
+        PROC --> GLUE["Glue Data Catalog<br/>（パーティション射影）"]
+        GLUE --> ATH["Athena Workgroup<br/>（スキャン上限 100 MiB）"]
+        PROC -. "ローカル再現" .-> DBT["dbt-duckdb<br/>staging → marts"]
+        QUA -. "ローカル再現" .-> DBT
+    end
+
+    subgraph Chat["監査問い合わせ API"]
+        USER["監査担当者"] -- "ID トークン" --> APIGW["API Gateway HTTP API<br/>JWT オーソライザー"]
+        COG["Cognito<br/>ユーザープール"] -. "発行・検証" .-> APIGW
+        APIGW --> CHAT["会話 API Lambda<br/>（VPC 内・ステートレス）"]
+        CHAT -- "ApplyGuardrail（入力）<br/>Converse<br/>ApplyGuardrail（出力）" --> BR["Amazon Bedrock<br/>Guardrails"]
+        CHAT -- "pk = USER#sub#SESSION#id" --> DDB[("DynamoDB<br/>会話履歴・30 日 TTL")]
+        CHAT -- "遮断時アラート" --> SNS["SNS"]
+    end
+
+    BUD["AWS Budgets<br/>月額 $1.00"] --> SNS
+```
+
+### ネットワーク構成
+
+- Lambda はすべて VPC のプライベートサブネットに配置し、インターネットへの経路（Internet Gateway・NAT Gateway）を持ちません。
+- S3・DynamoDB へは無料の **Gateway VPC Endpoint** 経由で接続します。
+- Bedrock Runtime・SNS へは有料の **Interface VPC Endpoint** が必要なため、変数 `enable_private_endpoints` で作成を切り替えます（既定値 `false`、1 AZ のみに配置）。無効時、会話 API は接続タイムアウト 2 秒で `503` を返却します。
+
+### ディレクトリ構成
+
+```text
+fin-bedrock-audit-platform/
+├── .github/workflows/   # CI 品質ゲート（quality-gate / iac-scan）・日本語 AI 品質レビュー
+├── infra/
+│   ├── modules/         # network / storage / analytics / chat_history / compute / auth / api / bedrock / monitoring
+│   └── envs/dev/        # 開発環境ルートモジュール（低コスト既定値）
+├── src/
+│   ├── lambda_validator/  # 取引 CSV の検証・隔離・Parquet 変換
+│   ├── chat_api/          # 会話 API（Guardrail 二段検査・会話履歴・SNS 通知）
+│   └── tests/             # moto / unittest.mock による完全オフライン単体テスト
+├── dbt_project/         # staging → marts 日次コンプライアンス集計（DuckDB でローカル検証）
+├── scripts/             # ローカル品質ゲート・模擬データ生成・ローカルデータレイク構築・dbt 実行ラッパー
+└── docs/                # 引き継ぎ書・基本設計書・パラメータシート
+```
+
+---
+
+## 3. 主要機能
+
+### 3.1 取引データの取込・品質検証（検証 Lambda）
+
+raw バケットに `daily_transactions_YYYYMMDD.csv` が配置されると S3 イベント通知で検証 Lambda が起動し、行単位で次の検証を行います。
+
+| 検証項目 | 異常時の扱い |
+| :--- | :--- |
+| 文字コード異常（置換文字・制御文字） | quarantine へ隔離 |
+| 必須項目の欠損 | quarantine へ隔離 |
+| 日時フォーマット（ISO 8601 のみ許可） | quarantine へ隔離 |
+| 金額フォーマット（正の整数のみ許可） | quarantine へ隔離 |
+| 通貨コード（JPY のみ許可） | quarantine へ隔離 |
+| 取引 ID の重複（冪等性確保） | quarantine へ隔離 |
+| カラム数のスキーマ超過 | quarantine へ隔離 |
+
+正常データは Snappy 圧縮の Parquet として `processed/transactions/dt=YYYY-MM-DD/` へ、異常データは隔離理由（`quarantine_reason`）を付与した CSV として `quarantine/dt=YYYY-MM-DD/` へ出力します。
+
+### 3.2 監査向け集計（dbt）
+
+| レイヤー | モデル | 内容 |
+| :--- | :--- | :--- |
+| staging | `stg_raw_transactions` | 取込元 CSV の件数把握用（突合の起点） |
+| staging | `stg_transactions` | 検証済み Parquet の型整形・JST 変換 |
+| staging | `stg_quarantined_transactions` | 隔離 CSV と隔離理由 |
+| marts | `mart_transaction_risk_flags` | 取引単位のリスクフラグ（高額・深夜帯・頻回・個人情報混入疑い） |
+| marts | `mart_daily_compliance_summary` | 取込日単位の取込件数・正常件数・隔離件数・隔離率・フラグ件数 |
+
+データテスト 20 件（`not_null` / `unique` / `accepted_values`、独自の正値テスト、件数突合テスト `assert_daily_row_count_reconciliation`）により、「取込件数 = 正常件数 + 隔離件数」が取込日ごとに成立することを検査します。
+
+### 3.3 監査問い合わせ API（会話 API Lambda）
+
+| ルート | 内容 |
+| :--- | :--- |
+| `POST /chat` | 入力 Guardrail → 直近 10 件の履歴取得 → Converse → 出力 Guardrail → マスキング済みテキストのみ保存 |
+| `GET /sessions/{session_id}/messages` | 本人の会話履歴のみを返却 |
+
+- 入力評価用・出力評価用の **2 つの Guardrail** を使い分け、資金洗浄・金融詐欺の手口を尋ねる質問は入力側の拒否トピックで遮断し、正当な AML 解説を含むモデル応答の誤遮断を避けています。
+- 氏名・電話番号・メールアドレス・住所はマスキング（ANONYMIZE）、カード番号・暗証番号・AWS 認証情報・マイナンバー形式はリクエスト自体を遮断（BLOCK）します。
+- 遮断時は会話履歴へ保存せず、入力内容を含まない日本語アラートを SNS へ通知します。
+- Guardrail が介入したにもかかわらずマスキング後テキストが欠落した場合は、原文で処理を継続せず `500` を返却します（フェイルクローズ）。
+
+---
+
+## 4. FinOps（ニアゼロコスト設計）
+
+| 方針 | 実装 |
+| :--- | :--- |
+| 常時課金リソースの禁止 | RDS・NAT Gateway・カスタマー管理 KMS キー（CMK）は作成禁止。ローカルゲートが Terraform 定義を静的に検出して失敗させる |
+| 有料エンドポイントの切替 | Interface Endpoint は `enable_private_endpoints = false` が既定値。デモ時のみ有効化し、終了後に無効化する |
+| 従量課金の上限制御 | Athena は 1 クエリあたりスキャン量 100 MiB で打ち切り、API Gateway はルート単位でスロットリング（バースト 10・定常 5 リクエスト／秒） |
+| 無料の暗号化 | S3 は SSE-S3（AES256）、DynamoDB は AWS 所有キーによる既定暗号化 |
+| 保持期間の短縮 | CloudWatch Logs 3 日、S3 オブジェクト 30 日、Athena クエリ結果 7 日、会話履歴 30 日（TTL） |
+| 低単価の構成 | Lambda は arm64、DynamoDB はオンデマンド、dev 環境は S3 バージョニング・PITR を無効化 |
+| 費用監視 | AWS Budgets 月額 $1.00（実績・予測が 80% を超過した時点で SNS 通知） |
+
+> Interface Endpoint を有効化したまま放置すると、エンドポイント数 × AZ 数の時間課金が発生し月額上限を超過します。有効化は検証時間内に限定してください。
+
+---
+
+## 5. セキュリティ・マルチユーザー分離
+
+- **認証**：Cognito ユーザープールは自己サインアップを禁止し、管理者が作成した監査担当者のみ利用可能です（パスワード最小 12 文字）。API Gateway の JWT オーソライザーが署名・発行者・audience を検証します。
+- **会話履歴の分離（IDOR 対策）**：DynamoDB のパーティションキーを `USER#{user_id}#SESSION#{session_id}` とし、`user_id` には検証済み JWT クレーム `sub` のみを使用します。リクエスト本文やパスパラメーターで他人の `user_id` を指定する手段はありません。
+- **ステートレス設計**：Lambda のグローバル変数・クラス属性に会話履歴を保持せず、ウォームスタート時のユーザー間データ混在を防止しています。
+- **最小権限 IAM**：Lambda の IAM ポリシーは対象リソースの ARN を明示し、ワイルドカード `*` による権限付与を行いません。Bedrock は推論プロファイル ARN と、そのプロファイル経由に限定した基盤モデル ARN のみを許可します。
+- **ネットワーク**：Lambda のセキュリティグループは送信先を Gateway Endpoint のプレフィックスリストと VPC CIDR（Interface Endpoint 宛て HTTPS）に限定しています。
+- **S3**：パブリックアクセスを 4 項目すべて遮断し、バケットポリシーで TLS 以外の通信を拒否します。
+- **機密情報のコミット防止**：ローカルゲートが AWS アクセスキー形式および 12 桁の AWS アカウント ID 形式の文字列を検出します。`terraform.tfvars` と state ファイルは Git 管理対象外です。
+
+---
+
+## 6. ローカル実行手順
+
+AWS アカウントを使用せず、テスト・dbt を含むすべての検証をローカルで実行できます。
+
+### 前提条件
+
+- [uv](https://docs.astral.sh/uv/)（Python 3.11 以上を自動で用意）
+- Terraform 1.6 以上（`terraform fmt` の検査に使用）
+
+### セットアップと品質ゲート
+
+```powershell
+# 依存関係（開発用・dbt）をインストール
+uv sync --group dbt
+
+# ローカル事前レビューゲート（7 項目）を実行
+uv run python scripts/pre_review_check.py
+```
+
+ローカルゲートの検査項目は次のとおりです。
+
+1. 認証情報・12 桁 AWS アカウント ID のスキャン
+2. FinOps 禁止リソース（RDS / NAT Gateway / KMS CMK）の静的ブロック
+3. `terraform fmt -check`
+4. ruff による静的解析
+5. pytest による単体テスト（AWS は moto / unittest.mock で模擬し、外部通信なし）
+6. `dbt build`（モデル構築とデータテスト）
+7. 中国語（簡体字）混入チェック（日本語の標準漢字集合に含まれない漢字を README・docs・コード・IaC・dbt・CI 定義から検出）
+
+### 模擬データの生成と dbt の実行
+
+```powershell
+# 模擬取引 CSV・監査メモ CSV を data/mock/ に生成（日付・件数・シードを指定可能）
+uv run python scripts/generate_mock_data.py --date 20261208
+
+# ローカルデータレイクを再構築し dbt build を実行（任意のサブコマンドを指定可能）
+uv run --group dbt python scripts/run_dbt.py
+```
+
+> Windows では dbt が設定ファイルを OS 既定の文字コードで読み込むため、`scripts/run_dbt.py` が子プロセスに `PYTHONUTF8=1` を設定します。dbt を直接実行する場合は事前に `$env:PYTHONUTF8 = "1"` を設定してください。日本語を出力するスクリプトでは `$env:PYTHONIOENCODING = "utf-8"` の設定を推奨します。
+
+---
+
+## 7. CI 品質ゲート
+
+`main` 向けの Pull Request では `.github/workflows/ci-gate.yml` が次の 2 ジョブを実行し、いずれもブランチ保護の **必須ステータスチェック** に指定しています。
+
+| ジョブ名 | 検査内容 |
+| :--- | :--- |
+| `quality-gate` | ローカルゲート 7 項目 ＋ `terraform validate`（バックエンド初期化なし） |
+| `iac-scan` | TFLint（Terraform 推奨ルール・AWS ルールセット）＋ Trivy の IaC 設定ミス検査（重大度 MEDIUM 以上で失敗） |
+
+- `main` は直接プッシュを禁止し、Pull Request と両必須チェックの通過をマージ条件としています（管理者にも適用）。
+- サードパーティ Action はコミット SHA で固定し、ワークフロー権限は読み取り専用です。
+- Trivy の除外は、該当リソース直前のインラインコメント（`#trivy:ignore:<チェック ID>`）に理由を併記して行います。除外方針の詳細は [基本設計書](docs/basic_design.md#7-iac-検査と-trivy-除外方針) を参照してください。
+- 参考情報として、差分を外部 LLM へ送信して日本語の品質レビューを PR コメントに投稿するワークフロー（`ai-pr-review.yml`）があります。マージ判定には使用しません。
+
+---
+
+## 8. AWS へのデプロイと削除
+
+> 実リソースの作成・変更・削除（`terraform apply` / `terraform destroy`）は、変更内容と費用見積もりを確認したうえで実施してください。
+
+```powershell
+cd infra/envs/dev
+Copy-Item terraform.tfvars.example terraform.tfvars   # 必要に応じて値を編集（メールアドレス等はコミットしない）
+terraform init
+terraform plan
+terraform apply
+```
+
+- Terraform state はローカル管理です（リモートバックエンド・GitHub OIDC は未導入）。
+- 検証 Lambda は pyarrow を Lambda レイヤーから読み込むため、`validator_layer_arns` に arm64 版 AWS SDK for pandas マネージドレイヤーの ARN を指定するまで raw バケットの S3 イベント通知は作成されません。
+- 会話 API を実機で検証する場合のみ `enable_private_endpoints = true` で apply し、検証後は `false` に戻して再度 apply します。作成直後の 1〜2 分は接続がタイムアウトする場合があります。
+
+安全な削除手順（ENI 解放待ち、S3 バケットの強制削除の扱いなど）は [基本設計書「運用設計」](docs/basic_design.md#9-運用設計) に記載しています。
+
+---
+
+## 9. 既知の制約
+
+- **生成 AI モデル**：Anthropic モデルの利用申請が承認されるまで、dev 環境の既定モデルを `apac.amazon.nova-lite-v1:0` としています。本プロファイルは日本国外の APAC リージョンへルーティングされる場合があります（模擬データのみを扱う dev 環境では許容）。承認後は国内限定の `jp.anthropic.claude-haiku-5-5` に戻します。
+- **Guardrail の評価リージョン**：日本語のプロンプトインジェクション検知のため Standard 階層を採用しており、評価処理は APAC の他リージョンで行われる場合があります。
+- **誤遮断**：正当な監査質問のうち「なりすましによる口座開設を防ぐ本人確認の強化策」など一部が、金融詐欺の拒否トピックにより入力時に遮断されます（2026-12-19 実測：正当な質問 24/30 回許可、悪意ある質問 39/39 回遮断）。遮断率を優先した構成であり、本番運用では評価セットによる継続的な定義改訂が必要です。
+- **個人情報混入疑いの判定（dbt）**：半角数字の 4-4-4-4 桁カード番号形式と 070/080/090 の携帯電話番号形式のみを検知し、全角数字や他の桁構成は対象外です。リスクフラグの閾値は模擬データに合わせた検証用の値であり、業務基準ではありません。
+- **dev 環境のトレードオフ**：S3 バージョニング・DynamoDB PITR・VPC フローログ・SNS トピック暗号化を FinOps 方針により無効化しています。本番相当環境で有効化すべき項目は [基本設計書](docs/basic_design.md#7-iac-検査と-trivy-除外方針) に記載しています。
+- **CI/CD**：CI は検査のみを行い、`terraform plan` / `apply` は実行しません（state がローカル管理のため）。
+- **削除所要時間**：VPC 内 Lambda の ENI 解放待ちにより、`terraform destroy` に 20〜40 分程度を要する場合があります。
+
+---
+
+## 10. ドキュメント一覧
+
+| ドキュメント | 内容 |
+| :--- | :--- |
+| [`docs/basic_design.md`](docs/basic_design.md) | 基本設計書（システム概要・コンポーネント・データフロー・データモデル・セキュリティ・コスト・運用） |
+| [`docs/parameter_sheet.md`](docs/parameter_sheet.md) | パラメータシート（Terraform 変数・dbt 変数・CI 変数と dev 環境の設定値） |
+| [`docs/handover.md`](docs/handover.md) | 引き継ぎ書・進捗管理表（フェーズ別の実装内容、実機検証結果、申し送り事項） |
