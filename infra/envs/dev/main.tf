@@ -61,10 +61,12 @@ module "bedrock" {
 module "analytics" {
   source = "../../modules/analytics"
 
-  project_name        = var.project_name
-  environment         = var.environment
-  processed_bucket_id = module.storage.processed_bucket_id
-  force_destroy       = var.force_destroy_buckets
+  project_name         = var.project_name
+  environment          = var.environment
+  processed_bucket_id  = module.storage.processed_bucket_id
+  raw_bucket_id        = module.storage.raw_bucket_id
+  quarantine_bucket_id = module.storage.quarantine_bucket_id
+  force_destroy        = var.force_destroy_buckets
 }
 
 # マルチユーザー会話履歴（DynamoDB オンデマンド・30 日 TTL）

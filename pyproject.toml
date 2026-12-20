@@ -9,6 +9,9 @@ dependencies = [
 ]
 
 [dependency-groups]
+athena = [
+    "dbt-athena>=1.11,<1.12",
+]
 dbt = [
     "dbt-core>=1.10",
     "dbt-duckdb>=1.10",

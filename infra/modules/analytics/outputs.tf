@@ -18,6 +18,31 @@ output "transactions_table_arn" {
   value       = aws_glue_catalog_table.transactions.arn
 }
 
+output "quarantine_table_name" {
+  description = "隔離 CSV の Glue テーブル名"
+  value       = aws_glue_catalog_table.quarantine.name
+}
+
+output "raw_transactions_table_name" {
+  description = "取込元取引 CSV（件数突合用）の Glue テーブル名"
+  value       = aws_glue_catalog_table.raw_transactions.name
+}
+
+output "dbt_database_prefix" {
+  description = "dbt-athena の出力先 Glue データベース名の接頭辞（<接頭辞>_<層名> 形式、profiles.yml の schema に対応）"
+  value       = local.dbt_database_prefix
+}
+
+output "dbt_database_names" {
+  description = "dbt-athena の層名と出力先 Glue データベース名の対応"
+  value       = { for layer, db in aws_glue_catalog_database.dbt : layer => db.name }
+}
+
+output "dbt_s3_data_dir" {
+  description = "dbt-athena のテーブルデータ出力先 S3 URI（profiles.yml の s3_data_dir に対応）"
+  value       = "s3://${aws_s3_bucket.athena_results.id}/${local.dbt_data_prefix}"
+}
+
 output "athena_workgroup_name" {
   description = "スキャン量上限付き Athena ワークグループ名"
   value       = aws_athena_workgroup.this.name

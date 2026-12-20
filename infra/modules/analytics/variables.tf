@@ -13,6 +13,44 @@ variable "processed_bucket_id" {
   type        = string
 }
 
+variable "raw_bucket_id" {
+  description = "取込元 CSV が格納される raw S3 バケット名（件数突合用の Glue テーブルの参照先、storage モジュールの出力を指定）"
+  type        = string
+}
+
+variable "quarantine_bucket_id" {
+  description = "隔離 CSV が格納される quarantine S3 バケット名（storage モジュールの出力を指定）"
+  type        = string
+}
+
+variable "quarantine_prefix" {
+  description = "quarantine バケット内の隔離 CSV 格納プレフィックス（検証 Lambda の出力キー quarantine/dt=YYYY-MM-DD/ に対応）"
+  type        = string
+  default     = "quarantine"
+}
+
+variable "dbt_layer_names" {
+  description = "dbt-athena が出力先として使用する層名の一覧（層ごとに Glue データベース <project>_<env>_<層名> を作成）"
+  type        = list(string)
+  default     = ["staging", "marts"]
+
+  validation {
+    condition     = length(var.dbt_layer_names) > 0 && alltrue([for name in var.dbt_layer_names : can(regex("^[a-z][a-z0-9_]*$", name))])
+    error_message = "dbt_layer_names には英小文字・数字・アンダースコアのみからなる層名を 1 件以上指定してください。"
+  }
+}
+
+variable "dbt_data_expiration_days" {
+  description = "dbt-athena が作成するテーブルデータ（クエリ結果バケットの dbt/ プレフィックス）を自動削除するまでの保持日数（dbt build の再実行で再生成可能）"
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.dbt_data_expiration_days >= 1 && var.dbt_data_expiration_days <= 90
+    error_message = "dbt_data_expiration_days は 1〜90 の範囲で指定してください。"
+  }
+}
+
 variable "transactions_prefix" {
   description = "processed バケット内の取引 Parquet 格納プレフィックス（Phase 2 Lambda の出力キー transactions/dt=YYYY-MM-DD/ に対応）"
   type        = string
@@ -20,7 +58,7 @@ variable "transactions_prefix" {
 }
 
 variable "partition_projection_start_date" {
-  description = "dt パーティション射影の開始日（yyyy-MM-dd 形式、終了日は常に当日）"
+  description = "dt パーティション射影の開始日（yyyy-MM-dd 形式、終了日は UTC 基準の翌日）"
   type        = string
   default     = "2024-01-01"
 

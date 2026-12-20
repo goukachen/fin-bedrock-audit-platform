@@ -104,7 +104,7 @@ flowchart TB
 | `storage` | S3 バケット 3 層（raw / processed / quarantine）、パブリックアクセス遮断、SSE-S3、ライフサイクル、TLS 強制ポリシー | なし |
 | `monitoring` | SNS トピック・ポリシー・メール購読、AWS Budgets、CloudWatch Log Group（3 日保持） | なし |
 | `bedrock` | 入力評価用・出力評価用 Guardrail と固定バージョン、推論プロファイル参照 | なし |
-| `analytics` | Glue データベース・テーブル（パーティション射影）、Athena クエリ結果バケット、Athena Workgroup | `storage` |
+| `analytics` | Glue データベース・テーブル（パーティション射影）、dbt 出力用 Glue データベース、Athena クエリ結果バケット、Athena Workgroup | `storage` |
 | `chat_history` | DynamoDB テーブル（オンデマンド・TTL） | なし |
 | `auth` | Cognito ユーザープール、アプリクライアント | なし |
 | `compute` | Lambda 2 関数、IAM ロール・インラインポリシー、Lambda 用セキュリティグループ、S3 イベント通知 | `network`・`storage`・`chat_history`・`bedrock`・`monitoring` |
@@ -189,9 +189,11 @@ Guardrail による遮断は業務上の正常系として `200`・`"blocked": t
 
 | 項目 | 設計 |
 | :--- | :--- |
-| Glue テーブル | `transactions`（Parquet、パーティション `dt`）。パーティション射影（開始日 2024-01-01〜当日）によりクローラー・`MSCK REPAIR` を不要とする |
-| Athena Workgroup | 1 クエリあたりスキャン量上限 100 MiB、クエリ結果は専用バケットに SSE-S3 で保存し 7 日で削除、Workgroup 設定の上書きを禁止 |
-| dbt | ローカルでは DuckDB アダプターでローカルデータレイク（`data/lake/`）を参照する。staging はビュー、marts はテーブルとして作成する |
+| Glue テーブル | `<prefix>_lakehouse` データベースに 3 テーブルを定義する。`transactions`（processed の Parquet）と `quarantine_transactions`（quarantine の隔離 CSV、OpenCSVSerde）はパーティション `dt` を持ち、パーティション射影（開始日 2024-01-01〜UTC 基準の翌日。UTC の `NOW` を上限とすると JST 0〜9 時に取り込んだ当日分が参照できないため `NOW+1DAYS` とする）によりクローラー・`MSCK REPAIR` を不要とする。`raw_transactions`（raw の取込元 CSV、パーティションなし）は件数突合の起点として参照する |
+| dbt 出力用データベース | `<prefix>_staging` / `<prefix>_marts` を Terraform で作成し、dbt-athena はテーブル・ビューの作成のみを行う。destroy 時はデータベースごと削除される |
+| Athena Workgroup | 1 クエリあたりスキャン量上限 100 MiB、クエリ結果は専用バケットの `query-results/` に SSE-S3 で保存し 7 日で削除、Workgroup 設定の上書きを禁止 |
+| dbt | target `local` は DuckDB アダプターでローカルデータレイク（`data/lake/`）を、target `athena` は dbt-athena で上記 Glue テーブルを参照する。staging はビュー、marts はテーブルとして作成し、Athena のテーブルデータは結果バケットの `dbt/` 配下に保存して 30 日で削除する |
+| アダプター差異の吸収 | DuckDB と Athena（Trino）で異なる関数・型の扱いは `macros/cross_db.sql` のディスパッチマクロで切り替える。特に Athena ではタイムゾーン付き timestamp を timestamp へ cast すると UTC 換算になるため、JST の壁時計時刻は文字列化を経由して生成し、回帰テスト `assert_jst_wall_clock_preserved` で検証する |
 
 ### 3.5 監視・通知
 
@@ -294,7 +296,7 @@ sequenceDiagram
 | raw | `fin-bedrock-audit-dev-raw-<AWS_ACCOUNT_ID>` | `daily_transactions_YYYYMMDD.csv` | 30 日 |
 | processed | `fin-bedrock-audit-dev-processed-<AWS_ACCOUNT_ID>` | `transactions/dt=YYYY-MM-DD/<元ファイル名>.parquet` | 30 日 |
 | quarantine | `fin-bedrock-audit-dev-quarantine-<AWS_ACCOUNT_ID>` | `quarantine/dt=YYYY-MM-DD/<元ファイル名>_quarantine.csv` | 30 日 |
-| Athena クエリ結果 | `fin-bedrock-audit-dev-athena-results-<AWS_ACCOUNT_ID>` | Workgroup 既定の出力先 | 7 日 |
+| Athena クエリ結果 | `fin-bedrock-audit-dev-athena-results-<AWS_ACCOUNT_ID>` | `query-results/`（Workgroup 既定の出力先）、`dbt/<スキーマ>/<テーブル>/`（dbt-athena のテーブルデータ） | `query-results/` 7 日、`dbt/` 30 日 |
 
 バケット名のグローバル一意性を確保するため、末尾に AWS アカウント ID を付与する（本書ではマスキングして表記）。
 
@@ -365,7 +367,7 @@ flowchart LR
 
 フラグは要確認取引の抽出を目的とし、不正の確定を意味しない。
 
-**データテスト**：`not_null`、`unique`、`accepted_values`、独自テスト `positive_value`、件数突合テスト `assert_daily_row_count_reconciliation`（取込日ごとに「取込件数 = 正常件数 + 隔離件数」を検査）の計 20 件。
+**データテスト**：`not_null`、`unique`、`accepted_values`、独自テスト `positive_value`、件数突合テスト `assert_daily_row_count_reconciliation`（取込日ごとに「取込件数 = 正常件数 + 隔離件数」を検査）、JST 変換の回帰テスト `assert_jst_wall_clock_preserved` の計 21 件。
 
 ---
 
@@ -470,7 +472,7 @@ flowchart LR
 | 有料エンドポイントの限定利用 | Interface Endpoint は既定で無効、有効化時も 1 AZ のみ |
 | 従量課金の上限 | Athena スキャン上限 100 MiB／クエリ、API Gateway スロットリング（バースト 10・定常 5 リクエスト／秒、ルート単位） |
 | 単価の低い選択肢 | Lambda arm64、DynamoDB オンデマンド、低単価軽量モデル（validation で許可モデルを限定） |
-| 保持期間の短縮 | CloudWatch Logs 3 日、S3 30 日、Athena 結果 7 日、会話履歴 30 日 |
+| 保持期間の短縮 | CloudWatch Logs 3 日、S3 30 日、Athena 結果 7 日、dbt-athena の出力 30 日、会話履歴 30 日 |
 | 早期検知 | AWS Budgets 月額 $1.00、実績・予測 80% で通知 |
 
 ### 8.2 リソース別の課金特性（dev 環境）
@@ -587,6 +589,7 @@ flowchart LR
 | 誤遮断 | 正当な監査質問の一部（なりすまし対策・カード不正利用の監視指標）が金融詐欺の拒否トピックにより入力時に遮断される（2026-12-19 実測：正当な質問 24/30 回許可、悪意ある質問 39/39 回遮断） |
 | 出力側の検知 | モデル応答に対する資金洗浄・金融詐欺の検知は出力側 MISCONDUCT（MEDIUM）のみが担う |
 | dbt の個人情報判定 | 半角数字の定型パターンのみを検知し、全角数字・他の桁構成は対象外 |
+| dbt-athena の出力保持 | `dbt/` 配下のデータは 30 日で削除されるがテーブル定義は残るため、期限後は `dbt build --target athena` で再生成する |
 | CI/CD | state がローカル管理のため、CI は検査のみで plan / apply は行わない |
 
 ### 10.2 今後の改善候補
@@ -597,4 +600,3 @@ flowchart LR
 | SNS トピックの分割 | Guardrail アラートを AWS 管理キーで暗号化したトピックへ分離し、AWS-0095 の除外範囲を費用通知のみに縮小する |
 | 本番相当環境 | S3 バージョニング・Object Lock、DynamoDB PITR、VPC フローログ、Cognito・DynamoDB の削除保護を有効化した環境を追加する |
 | Guardrail の評価運用 | 誤遮断事例を評価セットとして蓄積し、定義変更時に自動で回帰確認する |
-| dbt-athena | ローカルの dbt-duckdb と同一モデルを Athena 上で実行する接続設定を追加する |

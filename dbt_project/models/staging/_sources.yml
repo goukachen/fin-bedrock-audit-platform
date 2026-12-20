@@ -1,10 +1,16 @@
 version: 2
 
 sources:
+  # ソース名はローカル・Athena 共通とし、参照先のみ target.type で切り替える。
+  # - DuckDB（ローカル）：external_location のファイルを直接読み込む
+  # - Athena：Terraform（analytics モジュール）が作成した Glue テーブルを参照する
+  #   （Glue データベース名は profiles.yml の schema に "_lakehouse" を付与した名前）
   - name: local_lake
     description: >-
-      scripts/build_local_lake.py が生成するローカルデータレイク。
-      検証 Lambda と同一の規則で出力され、S3 の processed / quarantine バケットと同じ構成を持つ。
+      検証 Lambda の出力（検証済み Parquet・隔離 CSV）。ローカルでは scripts/build_local_lake.py が
+      同一の規則で生成したデータレイクを、Athena では S3 の processed / quarantine バケットを参照する。
+    database: "{{ 'awsdatacatalog' if target.type == 'athena' else target.database }}"
+    schema: "{{ target.schema ~ '_lakehouse' if target.type == 'athena' else 'local_lake' }}"
     tables:
       - name: transactions
         description: 検証を通過した取引（Parquet、dt パーティション）
@@ -12,11 +18,16 @@ sources:
           external_location: "read_parquet('{{ var('lake_root') }}/transactions/*/*.parquet', hive_partitioning = true, hive_types_autocast = false)"
       - name: quarantine
         description: 検証で隔離された取引と隔離理由（CSV、dt パーティション）
+        identifier: "{{ 'quarantine_transactions' if target.type == 'athena' else 'quarantine' }}"
         config:
           external_location: "read_csv('{{ var('lake_root') }}/quarantine/*/*.csv', header = true, all_varchar = true, hive_partitioning = true, hive_types_autocast = false)"
 
   - name: mock_source
-    description: 検証前の模擬取引 CSV（取込元ファイル）。件数突合に使用する。
+    description: >-
+      検証前の取引 CSV（取込元ファイル）。件数突合に使用する。
+      ローカルでは data/mock/ の模擬 CSV を、Athena では raw バケットの CSV を参照する。
+    database: "{{ 'awsdatacatalog' if target.type == 'athena' else target.database }}"
+    schema: "{{ target.schema ~ '_lakehouse' if target.type == 'athena' else 'mock_source' }}"
     tables:
       - name: raw_transactions
         description: scripts/generate_mock_data.py が生成した取込前の取引 CSV

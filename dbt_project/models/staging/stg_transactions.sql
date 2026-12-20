@@ -13,9 +13,11 @@ select
     currency,
     merchant_name,
     memo,
-    cast(tx_date as timestamptz) as transacted_at,
-    cast(cast(tx_date as timestamptz) at time zone 'Asia/Tokyo' as timestamp) as transacted_at_jst,
-    cast(cast(cast(tx_date as timestamptz) at time zone 'Asia/Tokyo' as timestamp) as date)
-        as transaction_date_jst,
+    {{ timestamptz_output_column(iso8601_to_timestamptz('tx_date')) }} as transacted_at,
+    {{ timestamptz_to_local(iso8601_to_timestamptz('tx_date'), 'Asia/Tokyo') }}
+        as transacted_at_jst,
+    cast(
+        {{ timestamptz_to_local(iso8601_to_timestamptz('tx_date'), 'Asia/Tokyo') }} as date
+    ) as transaction_date_jst,
     try_cast(dt as date) as partition_date
 from source

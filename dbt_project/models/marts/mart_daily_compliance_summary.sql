@@ -34,7 +34,9 @@ select
     r.source_row_count,
     coalesce(p.processed_count, 0) as processed_count,
     coalesce(q.quarantined_count, 0) as quarantined_count,
-    round(coalesce(q.quarantined_count, 0) / r.source_row_count, 4) as quarantine_rate,
+    -- Athena（Trino）では整数同士の除算が切り捨てとなるため、倍精度へ変換してから除算する
+    round(cast(coalesce(q.quarantined_count, 0) as double) / r.source_row_count, 4)
+        as quarantine_rate,
     coalesce(p.total_amount_jpy, 0) as total_amount_jpy,
     coalesce(p.high_value_count, 0) as high_value_count,
     coalesce(p.late_night_count, 0) as late_night_count,

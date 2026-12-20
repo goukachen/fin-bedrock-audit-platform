@@ -15,7 +15,7 @@ output_counts as (
         select partition_date from {{ ref('stg_transactions') }}
         union all
         select partition_date from {{ ref('stg_quarantined_transactions') }}
-    )
+    ) as outputs
     group by partition_date
 )
 

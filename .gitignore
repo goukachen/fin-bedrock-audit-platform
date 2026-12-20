@@ -36,3 +36,6 @@ dbt_project/target/
 dbt_project/dbt_packages/
 dbt_project/logs/
 dbt_project/.user.yml
+
+# dbt-athena 実行用の Python 3.12 仮想環境（依存ライブラリ mmh3 が Python 3.13 以降のホイールを提供しないため分離）
+.venv-athena/

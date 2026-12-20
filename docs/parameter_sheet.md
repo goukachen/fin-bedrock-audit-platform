@@ -113,10 +113,15 @@
 | `project_name` | `string` | （必須） | `"fin-bedrock-audit"`（`project_name`） | Glue・Athena リソースの命名および共通タグに使用するプロジェクト名 |
 | `environment` | `string` | （必須） | `"dev"`（`environment`） | デプロイ先環境名（例: dev, stg, prod） |
 | `processed_bucket_id` | `string` | （必須） | `module.storage.processed_bucket_id` | 検証済 Parquet が格納される processed S3 バケット名（storage モジュールの出力を指定） |
+| `raw_bucket_id` | `string` | （必須） | `module.storage.raw_bucket_id` | 取込元 CSV が格納される raw S3 バケット名（件数突合用の Glue テーブルの参照先） |
+| `quarantine_bucket_id` | `string` | （必須） | `module.storage.quarantine_bucket_id` | 隔離 CSV が格納される quarantine S3 バケット名 |
+| `quarantine_prefix` | `string` | `"quarantine"` | 既定値 | quarantine バケット内の隔離 CSV 格納プレフィックス（検証 Lambda の出力キー quarantine/dt=YYYY-MM-DD/ に対応） |
 | `transactions_prefix` | `string` | `"transactions"` | 既定値 | processed バケット内の取引 Parquet 格納プレフィックス（Phase 2 Lambda の出力キー transactions/dt=YYYY-MM-DD/ に対応） |
-| `partition_projection_start_date` | `string` | `"2024-01-01"` | 既定値 | dt パーティション射影の開始日（yyyy-MM-dd 形式、終了日は常に当日） ※入力値検証あり |
+| `partition_projection_start_date` | `string` | `"2024-01-01"` | 既定値 | dt パーティション射影の開始日（yyyy-MM-dd 形式、終了日は UTC 基準の翌日） ※入力値検証あり |
 | `bytes_scanned_cutoff_per_query` | `number` | `104857600` | 既定値 | Athena の 1 クエリあたりスキャン量上限（バイト、既定値 100 MiB・AWS 仕様上の下限は 10 MB） ※入力値検証あり |
 | `query_results_expiration_days` | `number` | `7` | 既定値 | Athena クエリ結果を自動削除するまでの保持日数 ※入力値検証あり |
+| `dbt_layer_names` | `list(string)` | `["staging", "marts"]` | 既定値 | dbt-athena が出力先として使用する層名の一覧（層ごとに Glue データベース `<project>_<env>_<層名>` を作成） ※入力値検証あり |
+| `dbt_data_expiration_days` | `number` | `30` | 既定値 | dbt-athena が作成するテーブルデータ（クエリ結果バケットの `dbt/` プレフィックス）を自動削除するまでの保持日数 ※入力値検証あり |
 | `force_destroy` | `bool` | `false` | `true`（`force_destroy_buckets`） | terraform destroy 時にクエリ結果バケット内オブジェクトおよび Workgroup 内の保存済みクエリを強制削除するフラグ |
 | `tags` | `map(string)` | `{}` | 既定値 | 全分析リソースへ付与する追加共通タグ |
 
@@ -219,7 +224,8 @@
 | S3 バケット（隔離） | `fin-bedrock-audit-dev-quarantine-<AWS_ACCOUNT_ID>` |
 | S3 バケット（Athena クエリ結果） | `fin-bedrock-audit-dev-athena-results-<AWS_ACCOUNT_ID>` |
 | Glue データベース | `fin_bedrock_audit_dev_lakehouse`（ハイフンをアンダースコアに置換） |
-| Glue テーブル | `transactions` |
+| Glue テーブル | `transactions`、`quarantine_transactions`、`raw_transactions` |
+| Glue データベース（dbt 出力） | `fin_bedrock_audit_dev_staging`、`fin_bedrock_audit_dev_marts` |
 | Athena Workgroup | `fin-bedrock-audit-dev-workgroup` |
 | DynamoDB テーブル | `fin-bedrock-audit-dev-chat-history` |
 | Lambda（検証） | `fin-bedrock-audit-dev-validator` |
@@ -293,10 +299,13 @@ Terraform（compute モジュール）が設定する。値は他モジュール
 
 | 項目 | 値 | 内容 |
 | :--- | :--- | :--- |
-| プロファイル | `fin_bedrock_audit`（ターゲット `local`） | `dbt_project/profiles.yml`。認証情報を含まない |
-| アダプター | `duckdb`（`threads: 4`） | ローカル検証用 |
+| プロファイル | `fin_bedrock_audit`（既定ターゲット `local`、ほかに `athena`） | `dbt_project/profiles.yml`。認証情報を含まない |
+| アダプター | `local`：`duckdb`（`threads: 4`）、`athena`：`athena`（`threads: 4`、`num_retries: 1`） | ローカル検証用／AWS 実行用 |
+| Athena 接続（環境変数） | `DBT_ATHENA_RESULTS_BUCKET`（必須、`terraform output -raw athena_results_bucket_id`）、`DBT_ATHENA_SCHEMA`（既定 `fin_bedrock_audit_dev`）、`DBT_ATHENA_WORKGROUP`（既定 `fin-bedrock-audit-dev-workgroup`）、`AWS_REGION`（既定 `ap-northeast-1`） | バケット名に AWS アカウント ID を含むため、リポジトリには記載せず環境変数で渡す |
+| Athena 出力先 | クエリ結果 `s3://<結果バケット>/query-results/`、テーブルデータ `s3://<結果バケット>/dbt/`（`s3_data_naming: schema_table`） | 出力スキーマは `<DBT_ATHENA_SCHEMA>_staging` / `_marts`（`generate_schema_name` マクロで付与） |
+| Athena 用依存関係 | 依存グループ `athena`（`dbt-athena>=1.11,<1.12`）、Python 3.12 の仮想環境 `.venv-athena` | 依存ライブラリ mmh3 が Python 3.14 用ホイールを提供しないため分離。CI では導入しない |
 | DuckDB ファイル | 環境変数 `DBT_DUCKDB_PATH`、未設定時は `target/fin_bedrock_audit.duckdb` | Git 管理対象外 |
-| マテリアライズ | staging：`view`（スキーマ `staging`）、marts：`table`（スキーマ `marts`） | |
+| マテリアライズ | staging：`view`（スキーマ `staging`）、marts：`table`（スキーマ `marts`） | Athena ではスキーマ名の先頭に `DBT_ATHENA_SCHEMA` を付与する |
 | 匿名利用統計 | `send_anonymous_usage_stats: false` | 外部送信を行わない |
 | 文字コード | `PYTHONUTF8=1`（`scripts/run_dbt.py` が子プロセスに設定） | Windows で dbt を直接実行する場合は事前に設定する |
 

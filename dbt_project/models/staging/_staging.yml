@@ -31,7 +31,7 @@ models:
       - name: memo
         description: 備考（個人情報が含まれる可能性があるため marts 側で検知フラグを付与する）
       - name: transacted_at
-        description: 取引日時（タイムゾーン付き）
+        description: 取引日時（DuckDB ではタイムゾーン付き、Athena では UTC 換算のタイムゾーンなし timestamp）
         data_tests:
           - not_null
       - name: transacted_at_jst

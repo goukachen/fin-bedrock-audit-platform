@@ -44,10 +44,10 @@ flagged as (
             as is_late_night,
         account_daily_tx_count >= {{ var('frequent_tx_threshold_per_day') }} as is_frequent_account,
         coalesce(
-            regexp_matches(
-                memo, '(^|[^0-9])[0-9]{4}[- ]?[0-9]{4}[- ]?[0-9]{4}[- ]?[0-9]{4}([^0-9]|$)'
-            )
-            or regexp_matches(memo, '(^|[^0-9])0[789]0-?[0-9]{4}-?[0-9]{4}([^0-9]|$)'),
+            {{ regexp_contains(
+                'memo', '(^|[^0-9])[0-9]{4}[- ]?[0-9]{4}[- ]?[0-9]{4}[- ]?[0-9]{4}([^0-9]|$)'
+            ) }}
+            or {{ regexp_contains('memo', '(^|[^0-9])0[789]0-?[0-9]{4}-?[0-9]{4}([^0-9]|$)') }},
             false
         ) as is_pii_suspected
     from account_daily
