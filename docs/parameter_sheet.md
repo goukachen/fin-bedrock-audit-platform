@@ -302,8 +302,8 @@ Terraform（compute モジュール）が設定する。値は他モジュール
 | 1 応答あたりのツール実行上限（`MAX_TOOL_CALLS_PER_ROUND`） | 3 件 | 超過分はエラー結果を返す |
 | 要確認取引の取得件数（`limit`） | 1〜20（既定 10） | 範囲外はエラー結果 |
 | 結果取得の最大行数（`MAX_RESULT_ROWS`） | 50 行 | 超過時は `truncated: true` |
-| 照会 1 回の最大待機時間（`MAX_QUERY_SECONDS`） | 6 秒 | 残り時間がより短い場合は短縮 |
-| Athena API の最悪所要時間（`ATHENA_CALL_WORST_CASE_SECONDS`） | 2.5 秒（接続 1 秒＋読取 1.5 秒、再試行なし） | 期限内に収まる場合のみ各呼び出しを開始する |
+| 照会 1 回の最大待機時間（`MAX_QUERY_SECONDS`） | 8 秒 | 残り時間がより短い場合は短縮 |
+| Athena API の最悪所要時間（`ATHENA_CALL_WORST_CASE_SECONDS`） | 2 秒（接続 1 秒＋読取 1 秒、再試行なし） | 期限内に収まる場合のみ各呼び出しを開始する |
 | ポーリング間隔（`POLL_INTERVAL_SECONDS`） | 0.3 秒 | クエリ状態の確認間隔 |
 
 ### 5.2 監査相談画面（`frontend/`）

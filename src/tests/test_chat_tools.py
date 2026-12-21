@@ -659,12 +659,48 @@ def test_slow_athena_calls_never_exceed_timeout(states: list[str]) -> None:
     athena = _slow_athena(clock, states)
 
     result = _executor(athena, clock).execute(
-        "tu-1", TOOL_DAILY_SUMMARY, {"date": "2026-12-08"}, timeout_seconds=6.0
+        "tu-1", TOOL_DAILY_SUMMARY, {"date": "2026-12-08"}, timeout_seconds=5.0
     )
 
     assert "制限時間内に完了しませんでした" in _payload(result)["error"]
-    assert clock.now <= 6.0
+    assert clock.now <= 5.0
     # 停止を実行すると期限を超える場合は停止しない（スキャン量上限で課金を抑止）
+    athena.stop_query_execution.assert_not_called()
+
+
+def test_typical_query_latency_completes_within_tool_timeout() -> None:
+    """dev 環境の実測に近い遅延（API 1 回 0.3 秒、照会完了まで約 1.2 秒）で照会が成功する。
+
+    ツールへ与える時間が 6 秒程度でも、ポーリングが早期に打ち切られないことを確認する
+    （最悪所要時間の見積もりが過大だと通常の照会まで制限時間超過となる不具合の回帰テスト）。
+    """
+    clock = FakeClock()
+    started_at: list[float] = []
+
+    def _start(**kwargs: Any) -> dict[str, Any]:
+        clock.advance(0.3)
+        started_at.append(clock.now)
+        return {"QueryExecutionId": "qid-0001"}
+
+    def _status(**kwargs: Any) -> dict[str, Any]:
+        clock.advance(0.3)
+        state = "SUCCEEDED" if clock.now - started_at[0] >= 1.2 else "RUNNING"
+        return {"QueryExecution": {"Status": {"State": state}}}
+
+    def _results(**kwargs: Any) -> dict[str, Any]:
+        clock.advance(0.3)
+        return _result_set(SUMMARY_COLUMNS, [SUMMARY_ROW])
+
+    athena = MagicMock()
+    athena.start_query_execution.side_effect = _start
+    athena.get_query_execution.side_effect = _status
+    athena.get_query_results.side_effect = _results
+
+    result = _executor(athena, clock).execute(
+        "tu-1", TOOL_DAILY_SUMMARY, {"date": "2026-12-08"}, timeout_seconds=6.0
+    )
+
+    assert "error" not in _payload(result)
     athena.stop_query_execution.assert_not_called()
 
 

@@ -30,20 +30,23 @@ TOOL_QUARANTINE_REASONS = "get_quarantine_reason_summary"
 MAX_FLAGGED_LIMIT = 20
 DEFAULT_FLAGGED_LIMIT = 10
 # 1 回の Athena 照会に許容する最大待機時間（秒）。実際の待機時間は呼び出し側の残り時間で更に短縮する
-MAX_QUERY_SECONDS = 6.0
+MAX_QUERY_SECONDS = 8.0
 POLL_INTERVAL_SECONDS = 0.3
 # 結果取得の最大行数（要確認取引の上限件数と隔離理由の種類数を十分に上回る値。
 # 超過時は truncated で明示）
 MAX_RESULT_ROWS = 50
 
-# Athena API 呼び出し 1 回の最悪所要時間（接続 1 秒 + 読取 1.5 秒、再試行なし）。
-# 照会は期限内に最悪所要時間で完了できる場合にのみ各 API 呼び出しを開始する
+# Athena API 呼び出し 1 回の最悪所要時間（接続 1 秒 + 読取 1 秒、再試行なし）。
+# 照会は期限内に最悪所要時間で完了できる場合にのみ各 API 呼び出しを開始する。
+# ポーリング継続には「待機＋状態確認＋結果取得」の 2 回分を残す必要があるため、
+# 最悪所要時間を大きく取りすぎると通常 1 秒前後で完了する照会まで打ち切られる点に注意
+#（dev 環境の実測で、2.5 秒設定では照会開始から約 0.7 秒でポーリングが打ち切られた）
 ATHENA_CLIENT_CONFIG = Config(
     connect_timeout=1,
-    read_timeout=1.5,
+    read_timeout=1,
     retries={"mode": "standard", "total_max_attempts": 1},
 )
-ATHENA_CALL_WORST_CASE_SECONDS = 2.5
+ATHENA_CALL_WORST_CASE_SECONDS = 2.0
 
 _TIME_LIMIT_MESSAGE = (
     "監査データの照会が制限時間内に完了しませんでした。条件を絞って再度お試しください。"
