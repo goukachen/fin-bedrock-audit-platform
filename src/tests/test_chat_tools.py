@@ -1,0 +1,704 @@
+"""監査データ照会ツール（chat_api.tools）と tool use ループ（chat_api.assistant）の単体テスト。
+
+Athena・Bedrock・DynamoDB はすべて moto / unittest.mock で置き換え、実 AWS へは接続しない。
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from typing import Any
+from unittest.mock import MagicMock
+
+import boto3
+import pytest
+from botocore.exceptions import ClientError
+from moto import mock_aws
+
+from chat_api.assistant import (
+    CONVERSE_WORST_CASE_SECONDS,
+    FINALIZE_RESERVE_SECONDS,
+    MAX_TOOL_ROUNDS,
+    REQUEST_BUDGET_SECONDS,
+    TOOL_ROUND_LIMIT_REPLY,
+    TOOL_TIME_LIMIT_REPLY,
+    Deadline,
+    generate_reply,
+)
+from chat_api.handler import AwsClients, ChatSettings, handle_request
+from chat_api.tools import (
+    ATHENA_CALL_WORST_CASE_SECONDS,
+    TOOL_CONFIG,
+    TOOL_DAILY_SUMMARY,
+    TOOL_FLAGGED_TRANSACTIONS,
+    TOOL_QUARANTINE_REASONS,
+    AthenaToolExecutor,
+    AthenaToolSettings,
+    mask_account_id,
+)
+
+WORKGROUP = "test-workgroup"
+DATABASE = "test_marts"
+TABLE_NAME = "test-chat-history"
+USER_ID = "user-a-sub-0001"
+SESSION_ID = "session-0001"
+ATHENA_SETTINGS = AthenaToolSettings(workgroup=WORKGROUP, database=DATABASE)
+
+SETTINGS = ChatSettings(
+    table_name=TABLE_NAME,
+    ttl_attribute_name="ttl",
+    retention_days=30,
+    model_id="apac.amazon.nova-lite-v1:0",
+    guardrail_id="gr-test",
+    guardrail_version="1",
+    output_guardrail_id="gr-output-test",
+    output_guardrail_version="2",
+    alert_topic_arn=f"arn:aws:sns:ap-northeast-1:{'0' * 12}:test-alerts",
+    athena_workgroup=WORKGROUP,
+    athena_database=DATABASE,
+)
+
+
+# ---------------------------------------------------------------------------
+# テスト用ヘルパー
+# ---------------------------------------------------------------------------
+
+
+class FakeClock:
+    """呼び出しごとに手動で進める単調時計。"""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _result_set(columns: list[tuple[str, str]], rows: list[list[str | None]]) -> dict[str, Any]:
+    """GetQueryResults 形式の応答（先頭行は列見出し）を生成する。"""
+    header = {"Data": [{"VarCharValue": name} for name, _ in columns]}
+    data_rows = [{"Data": [{} if v is None else {"VarCharValue": v} for v in row]} for row in rows]
+    return {
+        "ResultSet": {
+            "Rows": [header, *data_rows],
+            "ResultSetMetadata": {
+                "ColumnInfo": [{"Name": name, "Type": col_type} for name, col_type in columns]
+            },
+        }
+    }
+
+
+def _athena_mock(
+    result: dict[str, Any] | None = None, states: list[str] | None = None
+) -> MagicMock:
+    """指定した状態遷移と結果を返す Athena クライアントの Mock。"""
+    athena = MagicMock()
+    athena.start_query_execution.return_value = {"QueryExecutionId": "qid-0001"}
+    athena.get_query_execution.side_effect = [
+        {"QueryExecution": {"Status": {"State": state}}} for state in (states or ["SUCCEEDED"])
+    ]
+    athena.get_query_results.return_value = result or _result_set([], [])
+    return athena
+
+
+def _executor(athena: Any, clock: FakeClock | None = None) -> AthenaToolExecutor:
+    clock = clock or FakeClock()
+    return AthenaToolExecutor(
+        athena, ATHENA_SETTINGS, sleep=lambda s: clock.advance(s), clock=clock
+    )
+
+
+def _payload(tool_result: dict[str, Any]) -> dict[str, Any]:
+    return tool_result["toolResult"]["content"][0]["json"]
+
+
+def _tool_use_response(*calls: tuple[str, str, dict[str, Any]], text: str = "") -> dict[str, Any]:
+    content: list[dict[str, Any]] = [{"text": text}] if text else []
+    content += [{"toolUse": {"toolUseId": i, "name": n, "input": a}} for i, n, a in calls]
+    return {
+        "output": {"message": {"role": "assistant", "content": content}},
+        "stopReason": "tool_use",
+    }
+
+
+def _text_response(text: str) -> dict[str, Any]:
+    return {
+        "output": {"message": {"role": "assistant", "content": [{"text": text}]}},
+        "stopReason": "end_turn",
+    }
+
+
+SUMMARY_COLUMNS = [
+    ("partition_date", "date"),
+    ("source_row_count", "bigint"),
+    ("processed_count", "bigint"),
+    ("quarantined_count", "bigint"),
+    ("quarantine_rate", "double"),
+    ("total_amount_jpy", "bigint"),
+    ("high_value_count", "bigint"),
+    ("late_night_count", "bigint"),
+    ("frequent_account_count", "bigint"),
+    ("pii_suspected_count", "bigint"),
+    ("flagged_count", "bigint"),
+]
+SUMMARY_ROW = ["2026-12-08", "100", "90", "10", "0.1", "12345678", "20", "15", "5", "3", "50"]
+
+
+# ---------------------------------------------------------------------------
+# 口座 ID の伏字化
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("ACC-123-4567890", "ACC-***-****890"),
+        ("1234", "*234"),
+        ("AB", "AB"),
+    ],
+)
+def test_mask_account_id_keeps_only_last_three_digits(raw: str, expected: str) -> None:
+    assert mask_account_id(raw) == expected
+
+
+# ---------------------------------------------------------------------------
+# ツール定義・引数検証
+# ---------------------------------------------------------------------------
+
+
+def test_tool_config_defines_exactly_three_fixed_tools() -> None:
+    """モデルに提供するツールは固定 3 種のみで、SQL を受け取る引数を持たないことを確認する。"""
+    specs = [t["toolSpec"] for t in TOOL_CONFIG["tools"]]
+    assert [s["name"] for s in specs] == [
+        TOOL_DAILY_SUMMARY,
+        TOOL_FLAGGED_TRANSACTIONS,
+        TOOL_QUARANTINE_REASONS,
+    ]
+    for spec in specs:
+        properties = spec["inputSchema"]["json"]["properties"]
+        assert set(properties) <= {"date", "flag_type", "limit"}
+
+
+@pytest.mark.parametrize(
+    ("name", "tool_input", "message"),
+    [
+        (TOOL_DAILY_SUMMARY, {"date": "2026/12/08"}, "YYYY-MM-DD"),
+        (TOOL_DAILY_SUMMARY, {"date": "2026-02-30"}, "実在しない日付"),
+        (TOOL_DAILY_SUMMARY, {"date": "2026-12-08' OR '1'='1"}, "YYYY-MM-DD"),
+        (TOOL_DAILY_SUMMARY, {"date": 20261208}, "YYYY-MM-DD"),
+        (TOOL_DAILY_SUMMARY, {}, "YYYY-MM-DD"),
+        (TOOL_DAILY_SUMMARY, {"date": "2026-12-08", "sql": "DROP TABLE x"}, "未対応の引数"),
+        (TOOL_FLAGGED_TRANSACTIONS, {"date": "2026-12-08", "flag_type": "memo"}, "flag_type"),
+        (TOOL_FLAGGED_TRANSACTIONS, {"date": "2026-12-08"}, "flag_type"),
+        (
+            TOOL_FLAGGED_TRANSACTIONS,
+            {"date": "2026-12-08", "flag_type": "any", "limit": 0},
+            "limit",
+        ),
+        (
+            TOOL_FLAGGED_TRANSACTIONS,
+            {"date": "2026-12-08", "flag_type": "any", "limit": 21},
+            "limit",
+        ),
+        (
+            TOOL_FLAGGED_TRANSACTIONS,
+            {"date": "2026-12-08", "flag_type": "any", "limit": True},
+            "limit",
+        ),
+        (
+            TOOL_FLAGGED_TRANSACTIONS,
+            {"date": "2026-12-08", "flag_type": "any", "limit": "5"},
+            "limit",
+        ),
+        (TOOL_QUARANTINE_REASONS, {"date": "2026-13-01"}, "実在しない日付"),
+        ("run_sql", {"query": "SELECT * FROM t"}, "未定義のツール"),
+        (TOOL_DAILY_SUMMARY, ["2026-12-08"], "JSON オブジェクト"),
+    ],
+)
+def test_invalid_tool_input_is_rejected_without_query(
+    name: str, tool_input: Any, message: str
+) -> None:
+    """不正な引数は Athena を呼び出さずにエラー結果として返却されることを確認する。"""
+    athena = _athena_mock()
+
+    result = _executor(athena).execute("tu-1", name, tool_input, timeout_seconds=5)
+
+    assert result["toolResult"]["toolUseId"] == "tu-1"
+    assert message in _payload(result)["error"]
+    athena.start_query_execution.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Athena 照会
+# ---------------------------------------------------------------------------
+
+
+def test_daily_summary_uses_parameterized_query_on_workgroup() -> None:
+    """日付はクエリ文字列に埋め込まず ExecutionParameters で渡し、型変換して返すことを確認する。"""
+    athena = _athena_mock(_result_set(SUMMARY_COLUMNS, [SUMMARY_ROW]))
+
+    result = _executor(athena).execute(
+        "tu-1", TOOL_DAILY_SUMMARY, {"date": "2026-12-08"}, timeout_seconds=5
+    )
+
+    kwargs = athena.start_query_execution.call_args.kwargs
+    assert kwargs["WorkGroup"] == WORKGROUP
+    assert kwargs["QueryExecutionContext"] == {"Database": DATABASE}
+    assert kwargs["ExecutionParameters"] == ["'2026-12-08'"]
+    assert "2026-12-08" not in kwargs["QueryString"]
+    assert "mart_daily_compliance_summary" in kwargs["QueryString"]
+    payload = _payload(result)
+    assert payload["found"] is True
+    assert payload["summary"]["source_row_count"] == 100
+    assert payload["summary"]["quarantine_rate"] == pytest.approx(0.1)
+    assert payload["summary"]["flagged_count"] == 50
+
+
+def test_daily_summary_reports_not_found_for_empty_result() -> None:
+    athena = _athena_mock(_result_set(SUMMARY_COLUMNS, []))
+
+    payload = _payload(
+        _executor(athena).execute(
+            "tu-1", TOOL_DAILY_SUMMARY, {"date": "2026-01-01"}, timeout_seconds=5
+        )
+    )
+
+    assert payload == {"date": "2026-01-01", "found": False, "summary": None}
+
+
+def test_flagged_transactions_masks_account_and_never_selects_memo() -> None:
+    """要確認取引は口座 ID を伏字化し、備考欄（memo）を照会・返却しないことを確認する。"""
+    columns = [
+        ("tx_id", "varchar"),
+        ("account_id", "varchar"),
+        ("amount_jpy", "bigint"),
+        ("merchant_name", "varchar"),
+        ("transacted_at_jst", "varchar"),
+        ("is_high_value", "boolean"),
+        ("is_late_night", "boolean"),
+        ("is_frequent_account", "boolean"),
+        ("is_pii_suspected", "boolean"),
+        ("risk_flag_count", "integer"),
+        ("matched_count", "bigint"),
+    ]
+    rows = [
+        ["TX-1", "ACC-101-1234567", "450000", "テスト商店", "2026-12-08 02:10:00.000"]
+        + ["true", "true", "false", "false", "2", "7"],
+        ["TX-2", "ACC-102-7654321", "320000", "サンプル株式会社", "2026-12-08 13:00:00.000"]
+        + ["true", "false", "false", "false", "1", "7"],
+    ]
+    athena = _athena_mock(_result_set(columns, rows))
+
+    result = _executor(athena).execute(
+        "tu-1",
+        TOOL_FLAGGED_TRANSACTIONS,
+        {"date": "2026-12-08", "flag_type": "high_value", "limit": 2},
+        timeout_seconds=5,
+    )
+
+    query = athena.start_query_execution.call_args.kwargs["QueryString"]
+    assert "memo" not in query.lower()
+    assert "is_high_value" in query
+    assert "LIMIT 2" in query
+    payload = _payload(result)
+    assert payload["matched_count"] == 7
+    assert payload["returned_count"] == 2
+    accounts = [t["account_id"] for t in payload["transactions"]]
+    assert accounts == ["ACC-***-****567", "ACC-***-****321"]
+    assert all("matched_count" not in t for t in payload["transactions"])
+    assert all("memo" not in t for t in payload["transactions"])
+    assert payload["transactions"][0]["is_high_value"] is True
+    assert payload["transactions"][0]["risk_flag_count"] == 2
+    assert "1234567" not in json.dumps(payload, ensure_ascii=False)
+
+
+def test_flagged_transactions_uses_default_limit() -> None:
+    athena = _athena_mock()
+
+    _executor(athena).execute(
+        "tu-1", TOOL_FLAGGED_TRANSACTIONS, {"date": "2026-12-08", "flag_type": "any"}, 5
+    )
+
+    query = athena.start_query_execution.call_args.kwargs["QueryString"]
+    assert "is_flagged" in query
+    assert "LIMIT 10" in query
+
+
+def test_quarantine_reason_summary_reads_new_mart() -> None:
+    columns = [
+        ("quarantine_reason", "varchar"),
+        ("quarantined_count", "bigint"),
+        ("quarantined_tx_share", "double"),
+    ]
+    athena = _athena_mock(
+        _result_set(columns, [["金額フォーマット不正（正の整数のみ許可）", "4", "0.4"]])
+    )
+
+    payload = _payload(
+        _executor(athena).execute(
+            "tu-1", TOOL_QUARANTINE_REASONS, {"date": "2026-12-08"}, timeout_seconds=5
+        )
+    )
+
+    assert (
+        "mart_quarantine_reason_summary"
+        in (athena.start_query_execution.call_args.kwargs["QueryString"])
+    )
+    assert payload["truncated"] is False
+    assert payload["reasons"] == [
+        {
+            "quarantine_reason": "金額フォーマット不正（正の整数のみ許可）",
+            "quarantined_count": 4,
+            "quarantined_tx_share": pytest.approx(0.4),
+        }
+    ]
+
+
+def test_query_timeout_stops_query_and_returns_error() -> None:
+    """制限時間内に完了しないクエリは停止し、エラー結果を返すことを確認する。"""
+    athena = _athena_mock(states=["RUNNING"] * 100)
+    clock = FakeClock()
+
+    result = _executor(athena, clock).execute(
+        "tu-1", TOOL_DAILY_SUMMARY, {"date": "2026-12-08"}, timeout_seconds=6.0
+    )
+
+    assert "制限時間内に完了しませんでした" in _payload(result)["error"]
+    athena.stop_query_execution.assert_called_once_with(QueryExecutionId="qid-0001")
+    athena.get_query_results.assert_not_called()
+    assert clock.now <= 6.0
+
+
+def test_no_query_when_no_time_left() -> None:
+    athena = _athena_mock()
+
+    result = _executor(athena).execute(
+        "tu-1", TOOL_DAILY_SUMMARY, {"date": "2026-12-08"}, timeout_seconds=0
+    )
+
+    assert "制限時間内に完了しませんでした" in _payload(result)["error"]
+    athena.start_query_execution.assert_not_called()
+
+
+def test_failed_query_returns_error() -> None:
+    athena = _athena_mock(states=["FAILED"])
+
+    result = _executor(athena).execute(
+        "tu-1", TOOL_DAILY_SUMMARY, {"date": "2026-12-08"}, timeout_seconds=5
+    )
+
+    assert _payload(result) == {"error": "監査データの照会に失敗しました。"}
+    athena.get_query_results.assert_not_called()
+
+
+def test_athena_client_error_returns_error() -> None:
+    athena = MagicMock()
+    athena.start_query_execution.side_effect = ClientError(
+        {"Error": {"Code": "AccessDeniedException", "Message": "denied"}},
+        "StartQueryExecution",
+    )
+
+    result = _executor(athena).execute(
+        "tu-1", TOOL_DAILY_SUMMARY, {"date": "2026-12-08"}, timeout_seconds=5
+    )
+
+    assert _payload(result) == {"error": "監査データの照会に失敗しました。"}
+
+
+@pytest.fixture
+def aws_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "testing")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-northeast-1")
+    with mock_aws():
+        yield
+
+
+def test_requests_are_valid_for_real_athena_api(aws_env: None) -> None:
+    """moto の Athena で、リクエストが botocore のパラメーター検証を通過することを確認する。"""
+    athena = boto3.client("athena", region_name="ap-northeast-1")
+    athena.create_work_group(
+        Name=WORKGROUP,
+        Configuration={"ResultConfiguration": {"OutputLocation": "s3://results/query-results/"}},
+    )
+
+    payload = _payload(
+        AthenaToolExecutor(athena, ATHENA_SETTINGS).execute(
+            "tu-1",
+            TOOL_FLAGGED_TRANSACTIONS,
+            {"date": "2026-12-08", "flag_type": "pii_suspected", "limit": 20},
+            timeout_seconds=5,
+        )
+    )
+
+    assert payload["returned_count"] == 0
+    assert payload["matched_count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# tool use ループ（assistant.generate_reply）
+# ---------------------------------------------------------------------------
+
+
+def _fake_executor() -> MagicMock:
+    executor = MagicMock()
+    executor.tool_config = TOOL_CONFIG
+    executor.execute.side_effect = lambda tool_use_id, name, tool_input, timeout: {
+        "toolResult": {"toolUseId": tool_use_id, "content": [{"json": {"name": name}}]}
+    }
+    return executor
+
+
+USER_MESSAGES = [{"role": "user", "content": [{"text": "12月8日の隔離理由を教えて"}]}]
+
+
+def test_tool_loop_returns_final_answer_after_tool_result() -> None:
+    bedrock = MagicMock()
+    bedrock.converse.side_effect = [
+        _tool_use_response(("tu-1", TOOL_QUARANTINE_REASONS, {"date": "2026-12-08"})),
+        _text_response("<thinking>集計結果を確認する</thinking>金額フォーマット不正が 4 件です。"),
+    ]
+    executor = _fake_executor()
+    messages = list(USER_MESSAGES)
+
+    reply = generate_reply(bedrock, "model", messages, tool_executor=executor)
+
+    assert reply == "金額フォーマット不正が 4 件です。"
+    assert messages == USER_MESSAGES  # 呼び出し元のメッセージ列は変更しない
+    first, second = bedrock.converse.call_args_list
+    assert first.kwargs["toolConfig"] == TOOL_CONFIG
+    assert "本日の日付" in first.kwargs["system"][0]["text"]
+    sent = second.kwargs["messages"]
+    assert [m["role"] for m in sent] == ["user", "assistant", "user"]
+    assert sent[2]["content"][0]["toolResult"]["toolUseId"] == "tu-1"
+    executor.execute.assert_called_once()
+
+
+def test_tool_loop_stops_after_max_rounds() -> None:
+    """ツール要求が上限回数を超えて続く場合は打ち切って案内文を返すことを確認する。"""
+    bedrock = MagicMock()
+    bedrock.converse.return_value = _tool_use_response(
+        ("tu-1", TOOL_DAILY_SUMMARY, {"date": "2026-12-08"})
+    )
+    executor = _fake_executor()
+
+    reply = generate_reply(
+        bedrock, "model", USER_MESSAGES, tool_executor=executor, deadline=Deadline(1000)
+    )
+
+    assert reply == TOOL_ROUND_LIMIT_REPLY
+    assert executor.execute.call_count == MAX_TOOL_ROUNDS
+    assert bedrock.converse.call_count == MAX_TOOL_ROUNDS + 1
+
+
+def test_tool_calls_per_round_are_capped_but_all_answered() -> None:
+    bedrock = MagicMock()
+    calls = [(f"tu-{i}", TOOL_DAILY_SUMMARY, {"date": "2026-12-08"}) for i in range(5)]
+    bedrock.converse.side_effect = [_tool_use_response(*calls), _text_response("回答")]
+    executor = _fake_executor()
+
+    generate_reply(bedrock, "model", USER_MESSAGES, tool_executor=executor, deadline=Deadline(1000))
+
+    assert executor.execute.call_count == 3
+    results = bedrock.converse.call_args_list[1].kwargs["messages"][2]["content"]
+    assert [r["toolResult"]["toolUseId"] for r in results] == [f"tu-{i}" for i in range(5)]
+    assert "上限" in results[4]["toolResult"]["content"][0]["json"]["error"]
+
+
+def test_tool_loop_respects_deadline() -> None:
+    """次のモデル呼び出しと最終処理の時間が残らない場合は照会を打ち切ることを確認する。"""
+    clock = FakeClock()
+    deadline = Deadline(CONVERSE_WORST_CASE_SECONDS + FINALIZE_RESERVE_SECONDS + 1, clock=clock)
+    bedrock = MagicMock()
+
+    def _slow_converse(**kwargs: Any) -> dict[str, Any]:
+        clock.advance(5)
+        return _tool_use_response(("tu-1", TOOL_DAILY_SUMMARY, {"date": "2026-12-08"}))
+
+    bedrock.converse.side_effect = _slow_converse
+    executor = _fake_executor()
+
+    reply = generate_reply(
+        bedrock, "model", USER_MESSAGES, tool_executor=executor, deadline=deadline
+    )
+
+    assert reply == TOOL_TIME_LIMIT_REPLY
+    assert bedrock.converse.call_count == 1
+    # ツールへ渡す制限時間は、次の Converse と最終処理の確保時間を差し引いた値（負値なら照会しない）
+    timeout = executor.execute.call_args.args[3]
+    assert timeout == pytest.approx(1 - 5)
+
+
+def test_without_tool_executor_no_tool_config_is_sent() -> None:
+    bedrock = MagicMock()
+    bedrock.converse.return_value = _text_response("一般的な回答")
+
+    assert generate_reply(bedrock, "model", USER_MESSAGES) == "一般的な回答"
+    assert "toolConfig" not in bedrock.converse.call_args.kwargs
+    assert "本日の日付" not in bedrock.converse.call_args.kwargs["system"][0]["text"]
+
+
+# ---------------------------------------------------------------------------
+# handler 統合（Guardrail・会話履歴との連携）
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def table(aws_env: None) -> Any:
+    dynamodb = boto3.resource("dynamodb", region_name="ap-northeast-1")
+    return dynamodb.create_table(
+        TableName=TABLE_NAME,
+        KeySchema=[
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
+        ],
+        AttributeDefinitions=[
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "sk", "AttributeType": "S"},
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
+
+
+def _chat_event(message: str) -> dict[str, Any]:
+    return {
+        "version": "2.0",
+        "routeKey": "POST /chat",
+        "requestContext": {"authorizer": {"jwt": {"claims": {"sub": USER_ID}}}},
+        "body": json.dumps({"message": message, "session_id": SESSION_ID}, ensure_ascii=False),
+        "isBase64Encoded": False,
+    }
+
+
+def _guardrail(masked_output: str | None = None) -> Any:
+    def _apply(**kwargs: Any) -> dict[str, Any]:
+        if kwargs["source"] == "OUTPUT" and masked_output is not None:
+            return {
+                "action": "GUARDRAIL_INTERVENED",
+                "outputs": [{"text": masked_output}],
+                "assessments": [
+                    {
+                        "sensitiveInformationPolicy": {
+                            "piiEntities": [{"type": "NAME", "action": "ANONYMIZED"}]
+                        }
+                    }
+                ],
+            }
+        return {"action": "NONE", "outputs": [], "assessments": [{}]}
+
+    return _apply
+
+
+def test_handler_runs_tools_and_saves_only_masked_final_reply(table: Any) -> None:
+    """ツール結果を踏まえた最終回答に出力側 Guardrail を適用し、マスキング後の本文のみ保存する。"""
+    bedrock = MagicMock()
+    bedrock.apply_guardrail.side_effect = _guardrail(
+        masked_output="担当者 {NAME} の確認対象は 50 件です。"
+    )
+    bedrock.converse.side_effect = [
+        _tool_use_response(("tu-1", TOOL_DAILY_SUMMARY, {"date": "2026-12-08"})),
+        _text_response("担当者 山田太郎 の確認対象は 50 件です。"),
+    ]
+    athena = _athena_mock(_result_set(SUMMARY_COLUMNS, [SUMMARY_ROW]))
+    clients = AwsClients(table=table, bedrock=bedrock, sns=MagicMock(), athena=athena)
+
+    response = handle_request(_chat_event("12月8日の要確認件数は？"), SETTINGS, clients)
+
+    body = json.loads(response["body"])
+    assert response["statusCode"] == 200
+    assert body["reply"] == "担当者 {NAME} の確認対象は 50 件です。"
+    athena.start_query_execution.assert_called_once()
+    items = sorted(table.scan()["Items"], key=lambda i: i["sk"])
+    contents = [i["content"] for i in items]
+    assert contents == ["12月8日の要確認件数は？", "担当者 {NAME} の確認対象は 50 件です。"]
+    assert all("toolResult" not in c and "山田太郎" not in c for c in contents)
+
+
+def test_handler_disables_tools_without_athena_settings(table: Any) -> None:
+    bedrock = MagicMock()
+    bedrock.apply_guardrail.side_effect = _guardrail()
+    bedrock.converse.return_value = _text_response("一般的な回答")
+    settings = ChatSettings(**{**SETTINGS.__dict__, "athena_workgroup": "", "athena_database": ""})
+    clients = AwsClients(table=table, bedrock=bedrock, sns=MagicMock(), athena=MagicMock())
+
+    response = handle_request(_chat_event("監査観点を教えて"), settings, clients)
+
+    assert response["statusCode"] == 200
+    assert "toolConfig" not in bedrock.converse.call_args.kwargs
+
+
+def _slow_athena(clock: FakeClock, states: list[str]) -> MagicMock:
+    """各 API 呼び出しが最悪所要時間を要する Athena の Mock（呼び出しごとに時計を進める）。"""
+    state_iter = iter(states)
+
+    def _slow(response: Any) -> Any:
+        def _call(**kwargs: Any) -> Any:
+            clock.advance(ATHENA_CALL_WORST_CASE_SECONDS)
+            return response() if callable(response) else response
+
+        return _call
+
+    athena = MagicMock()
+    athena.start_query_execution.side_effect = _slow({"QueryExecutionId": "qid-0001"})
+    athena.get_query_execution.side_effect = _slow(
+        lambda: {"QueryExecution": {"Status": {"State": next(state_iter)}}}
+    )
+    athena.get_query_results.side_effect = _slow(_result_set(SUMMARY_COLUMNS, [SUMMARY_ROW]))
+    athena.stop_query_execution.side_effect = _slow({})
+    return athena
+
+
+@pytest.mark.parametrize("states", [["RUNNING"] * 10, ["SUCCEEDED"]])
+def test_slow_athena_calls_never_exceed_timeout(states: list[str]) -> None:
+    """API 呼び出し自体が遅延しても、照会全体が指定の制限時間を超えないことを確認する。"""
+    clock = FakeClock()
+    athena = _slow_athena(clock, states)
+
+    result = _executor(athena, clock).execute(
+        "tu-1", TOOL_DAILY_SUMMARY, {"date": "2026-12-08"}, timeout_seconds=6.0
+    )
+
+    assert "制限時間内に完了しませんでした" in _payload(result)["error"]
+    assert clock.now <= 6.0
+    # 停止を実行すると期限を超える場合は停止しない（スキャン量上限で課金を抑止）
+    athena.stop_query_execution.assert_not_called()
+
+
+def test_tool_loop_with_slow_dependencies_leaves_finalize_reserve() -> None:
+    """Converse・Athena がともに遅延しても、最終処理の確保時間を残して回答を返すことを確認する。"""
+    clock = FakeClock()
+    deadline = Deadline(REQUEST_BUDGET_SECONDS, clock=clock)
+    athena = _slow_athena(clock, ["SUCCEEDED"] * 10)
+    bedrock = MagicMock()
+
+    def _converse(**kwargs: Any) -> dict[str, Any]:
+        clock.advance(3.0)
+        return _tool_use_response(("tu-1", TOOL_DAILY_SUMMARY, {"date": "2026-12-08"}))
+
+    bedrock.converse.side_effect = _converse
+
+    reply = generate_reply(
+        bedrock, "model", USER_MESSAGES, tool_executor=_executor(athena, clock), deadline=deadline
+    )
+
+    assert reply == TOOL_TIME_LIMIT_REPLY
+    athena.start_query_execution.assert_called()
+    # 最後のモデル呼び出しが最悪所要時間を要しても、最終処理の確保時間が残る
+    assert deadline.remaining() >= FINALIZE_RESERVE_SECONDS + CONVERSE_WORST_CASE_SECONDS - 3.0
+
+
+def test_quarantine_reasons_marks_truncated_results() -> None:
+    athena = _athena_mock(_result_set([("quarantine_reason", "varchar")], [["理由"]]))
+    athena.get_query_results.return_value["NextToken"] = "next"
+
+    payload = _payload(
+        _executor(athena).execute(
+            "tu-1", TOOL_QUARANTINE_REASONS, {"date": "2026-12-08"}, timeout_seconds=5
+        )
+    )
+
+    assert payload["truncated"] is True
