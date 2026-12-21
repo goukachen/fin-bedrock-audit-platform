@@ -41,7 +41,7 @@ description: AWS のセキュリティ、FinOps による低コスト化、マ�
 
 ## 3. FinOps による低コスト化のレッドライン（Near-Zero Cost Architecture）
 
-1. **常時稼働しないデータレイクと会話ストレージ**：
+1. **アイドル課金を発生させないデータレイク・会話ストレージ**：
    - `aws_db_instance`（RDS）と `aws_nat_gateway`（NAT Gateway）の作成を禁止する。
    - 分析基盤は **S3（Parquet）+ AWS Glue Data Catalog + Amazon Athena + `dbt-athena`**（ローカル開発と単体テストでは DuckDB を併用）とし、Athena ワークグループに 1 クエリあたりのスキャン量上限（`bytes_scanned_cutoff_per_query`）を設定する。
    - 会話履歴の保存には **Amazon DynamoDB** を使用し、`billing_mode = "PAY_PER_REQUEST"` を必須とする。`dev` 環境では PITR を明示的に無効化する（`enable_pitr = false`）。
