@@ -1,0 +1,427 @@
+"""監査データ照会ツール（Bedrock Converse の tool use から呼び出す固定 3 ツール）。
+
+- モデルには SQL を生成させず、本モジュールで定義した固定のクエリのみを実行する。
+- ツール引数は JSON スキーマに加えてサーバー側で厳格に検証し（日付形式・列挙値・件数上限）、
+  値は Athena のパラメーター化クエリ（ExecutionParameters）で渡す。
+- 照会先は dbt の marts 層（集計済みテーブル）に限定し、備考欄（memo）は一切返却しない。
+  口座 ID は末尾 3 桁以外の数字を伏字にして返却する。
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+
+LOGGER = logging.getLogger(__name__)
+
+TOOL_DAILY_SUMMARY = "get_daily_compliance_summary"
+TOOL_FLAGGED_TRANSACTIONS = "list_flagged_transactions"
+TOOL_QUARANTINE_REASONS = "get_quarantine_reason_summary"
+
+MAX_FLAGGED_LIMIT = 20
+DEFAULT_FLAGGED_LIMIT = 10
+# 1 回の Athena 照会に許容する最大待機時間（秒）。実際の待機時間は呼び出し側の残り時間で更に短縮する
+MAX_QUERY_SECONDS = 8.0
+POLL_INTERVAL_SECONDS = 0.3
+# 結果取得の最大行数（要確認取引の上限件数と隔離理由の種類数を十分に上回る値。
+# 超過時は truncated で明示）
+MAX_RESULT_ROWS = 50
+
+# Athena API 呼び出し 1 回の最悪所要時間（接続 1 秒 + 読取 1 秒、再試行なし）。
+# 照会は期限内に最悪所要時間で完了できる場合にのみ各 API 呼び出しを開始する。
+# ポーリング継続には「待機＋状態確認＋結果取得」の 2 回分を残す必要があるため、
+# 最悪所要時間を大きく取りすぎると通常 1 秒前後で完了する照会まで打ち切られる点に注意
+#（dev 環境の実測で、2.5 秒設定では照会開始から約 0.7 秒でポーリングが打ち切られた）
+ATHENA_CLIENT_CONFIG = Config(
+    connect_timeout=1,
+    read_timeout=1,
+    retries={"mode": "standard", "total_max_attempts": 1},
+)
+ATHENA_CALL_WORST_CASE_SECONDS = 2.0
+
+_TIME_LIMIT_MESSAGE = (
+    "監査データの照会が制限時間内に完了しませんでした。条件を絞って再度お試しください。"
+)
+
+_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+
+# リスク種別（列挙値）と marts の真偽値列の対応。
+# 列名は本対応表からのみ選択し、利用者入力を SQL に埋め込まない
+FLAG_COLUMNS: dict[str, str] = {
+    "any": "is_flagged",
+    "high_value": "is_high_value",
+    "late_night": "is_late_night",
+    "frequent_account": "is_frequent_account",
+    "pii_suspected": "is_pii_suspected",
+}
+
+_DATE_PROPERTY = {
+    "type": "string",
+    "description": "照会対象の取込日付（YYYY-MM-DD 形式、例: 2026-12-08）",
+}
+
+TOOL_CONFIG: dict[str, Any] = {
+    "tools": [
+        {
+            "toolSpec": {
+                "name": TOOL_DAILY_SUMMARY,
+                "description": (
+                    "指定した取込日付の日次コンプライアンス集計（取込件数・正常件数・隔離件数・隔離率・"
+                    "合計金額・リスク種別ごとの件数）を取得する。"
+                ),
+                "inputSchema": {
+                    "json": {
+                        "type": "object",
+                        "properties": {"date": _DATE_PROPERTY},
+                        "required": ["date"],
+                    }
+                },
+            }
+        },
+        {
+            "toolSpec": {
+                "name": TOOL_FLAGGED_TRANSACTIONS,
+                "description": (
+                    "指定した取込日付でリスクフラグに該当した要確認取引を、該当フラグ数・金額の大きい順に"
+                    "取得する。口座 ID は一部伏字で返却され、備考欄は含まれない。"
+                    "flag_type は any（いずれか）・high_value（高額）・late_night（深夜帯）・"
+                    "frequent_account（頻回取引口座）・pii_suspected（個人情報混入疑い）のいずれか。"
+                ),
+                "inputSchema": {
+                    "json": {
+                        "type": "object",
+                        "properties": {
+                            "date": _DATE_PROPERTY,
+                            "flag_type": {
+                                "type": "string",
+                                "enum": list(FLAG_COLUMNS),
+                                "description": "抽出するリスク種別",
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": MAX_FLAGGED_LIMIT,
+                                "description": (
+                                    f"取得件数（1〜{MAX_FLAGGED_LIMIT}、"
+                                    f"既定 {DEFAULT_FLAGGED_LIMIT}）"
+                                ),
+                            },
+                        },
+                        "required": ["date", "flag_type"],
+                    }
+                },
+            }
+        },
+        {
+            "toolSpec": {
+                "name": TOOL_QUARANTINE_REASONS,
+                "description": (
+                    "指定した取込日付に検証で隔離された取引の件数を隔離理由別に取得する。"
+                    "複数理由に該当する取引は理由ごとに計上される。"
+                ),
+                "inputSchema": {
+                    "json": {
+                        "type": "object",
+                        "properties": {"date": _DATE_PROPERTY},
+                        "required": ["date"],
+                    }
+                },
+            }
+        },
+    ]
+}
+
+# 固定クエリ。? は Athena の ExecutionParameters で置換される位置パラメーター
+_SQL_DAILY_SUMMARY = (
+    "SELECT partition_date, source_row_count, processed_count, quarantined_count, quarantine_rate, "
+    "total_amount_jpy, high_value_count, late_night_count, frequent_account_count, "
+    "pii_suspected_count, flagged_count "
+    "FROM mart_daily_compliance_summary WHERE partition_date = CAST(? AS DATE)"
+)
+# 抽出条件の列名は FLAG_COLUMNS の固定値、LIMIT は検証済みの整数のみを埋め込む
+# （いずれも利用者入力の文字列ではない）
+_SQL_FLAGGED_TEMPLATE = (
+    "SELECT tx_id, account_id, amount_jpy, merchant_name, "
+    "CAST(transacted_at_jst AS VARCHAR) AS transacted_at_jst, "
+    "is_high_value, is_late_night, is_frequent_account, is_pii_suspected, risk_flag_count, "
+    "COUNT(*) OVER () AS matched_count "
+    "FROM mart_transaction_risk_flags "
+    "WHERE partition_date = CAST(? AS DATE) AND {flag_column} "
+    "ORDER BY risk_flag_count DESC, amount_jpy DESC, tx_id "
+    "LIMIT {limit}"
+)
+_SQL_QUARANTINE_REASONS = (
+    "SELECT quarantine_reason, quarantined_count, quarantined_tx_share "
+    "FROM mart_quarantine_reason_summary WHERE partition_date = CAST(? AS DATE) "
+    "ORDER BY quarantined_count DESC, quarantine_reason"
+)
+
+_INTEGER_TYPES = frozenset({"tinyint", "smallint", "integer", "bigint"})
+_FLOAT_TYPES = frozenset({"float", "real", "double", "decimal"})
+
+
+class ToolInputError(ValueError):
+    """ツール引数の検証エラー（モデルへ日本語メッセージとして返却する）。"""
+
+
+class ToolExecutionError(RuntimeError):
+    """Athena 照会の失敗・時間超過（モデルへ日本語メッセージとして返却する）。"""
+
+
+def mask_account_id(account_id: str) -> str:
+    """口座 ID の数字を末尾 3 桁以外伏字にする（例: ACC-123-4567890 → ACC-***-****890）。"""
+    digit_positions = [i for i, ch in enumerate(account_id) if ch.isdigit()]
+    keep = set(digit_positions[-3:])
+    return "".join("*" if ch.isdigit() and i not in keep else ch for i, ch in enumerate(account_id))
+
+
+def _validate_date(value: Any) -> str:
+    """YYYY-MM-DD 形式かつ実在する日付であることを検証する。"""
+    if not isinstance(value, str) or not _DATE_RE.match(value):
+        raise ToolInputError("date は YYYY-MM-DD 形式で指定してください。")
+    try:
+        date.fromisoformat(value)
+    except ValueError as exc:
+        raise ToolInputError("date に実在しない日付が指定されています。") from exc
+    return value
+
+
+def _validate_flag_type(value: Any) -> str:
+    if not isinstance(value, str) or value not in FLAG_COLUMNS:
+        allowed = ", ".join(FLAG_COLUMNS)
+        raise ToolInputError(f"flag_type は {allowed} のいずれかを指定してください。")
+    return value
+
+
+def _validate_limit(value: Any) -> int:
+    if value is None:
+        return DEFAULT_FLAGGED_LIMIT
+    # bool は int のサブクラスのため明示的に除外する
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ToolInputError(f"limit は 1〜{MAX_FLAGGED_LIMIT} の整数で指定してください。")
+    if not 1 <= value <= MAX_FLAGGED_LIMIT:
+        raise ToolInputError(f"limit は 1〜{MAX_FLAGGED_LIMIT} の整数で指定してください。")
+    return value
+
+
+def _reject_unknown_keys(tool_input: dict[str, Any], allowed: set[str]) -> None:
+    unknown = sorted(set(tool_input) - allowed)
+    if unknown:
+        raise ToolInputError(f"未対応の引数が指定されています: {', '.join(unknown)}")
+
+
+def _quote_literal(value: str) -> str:
+    """ExecutionParameters の文字列値を SQL 文字列リテラル形式にする。
+
+    Athena の仕様上、文字列パラメーターは単一引用符で囲んで渡す必要がある。
+    Athena はパラメーターを SQL リテラルの文字列として解釈するため、真の型バインドではない。
+    本モジュールでは日付形式（数字とハイフンのみ）へ検証済みの値に限定し、それ以外は拒否する。
+    """
+    if not _DATE_RE.match(value):
+        raise ToolInputError("照会パラメーターには検証済みの日付のみ指定できます。")
+    return f"'{value}'"
+
+
+def _convert_value(raw: str | None, column_type: str) -> Any:
+    """Athena の文字列結果を列型に応じて JSON 向けの型へ変換する。"""
+    if raw is None:
+        return None
+    base_type = column_type.lower().split("(")[0]
+    if base_type in _INTEGER_TYPES:
+        return int(raw)
+    if base_type in _FLOAT_TYPES:
+        return float(raw)
+    if base_type == "boolean":
+        return raw.lower() == "true"
+    return raw
+
+
+@dataclass(frozen=True)
+class AthenaToolSettings:
+    """照会ツールの実行先（スキャン量上限付きワークグループ・marts 層の Glue データベース）。"""
+
+    workgroup: str
+    database: str
+
+
+class AthenaToolExecutor:
+    """Converse の toolUse を検証し、固定クエリを Athena で実行して toolResult を生成する。
+
+    リクエスト単位で生成し、照会結果をインスタンス外に保持しない（ステートレス）。
+    """
+
+    def __init__(
+        self,
+        athena_client: Any,
+        settings: AthenaToolSettings,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._athena = athena_client
+        self._settings = settings
+        self._sleep = sleep
+        self._clock = clock
+
+    @property
+    def tool_config(self) -> dict[str, Any]:
+        """Converse API の toolConfig（モジュール定数の改変を防ぐため複製を返す）。"""
+        return copy.deepcopy(TOOL_CONFIG)
+
+    def execute(
+        self, tool_use_id: str, name: str, tool_input: Any, timeout_seconds: float
+    ) -> dict[str, Any]:
+        """ツールを実行し、Converse API の toolResult ブロックを返す。
+
+        検証エラー・照会失敗もモデルが利用者へ説明できるよう、例外ではなく
+        error キーを持つ JSON として返却する
+        （toolResult の status 項目は一部モデルのみ対応のため使用しない）。
+        """
+        try:
+            payload = self._dispatch(name, tool_input, timeout_seconds)
+        except (ToolInputError, ToolExecutionError) as exc:
+            LOGGER.warning("ツール実行に失敗しました: tool=%s, reason=%s", name, exc)
+            payload = {"error": str(exc)}
+        return {"toolResult": {"toolUseId": tool_use_id, "content": [{"json": payload}]}}
+
+    def _dispatch(self, name: str, tool_input: Any, timeout_seconds: float) -> dict[str, Any]:
+        if not isinstance(tool_input, dict):
+            raise ToolInputError("ツール引数は JSON オブジェクトで指定してください。")
+
+        if name == TOOL_DAILY_SUMMARY:
+            _reject_unknown_keys(tool_input, {"date"})
+            target_date = _validate_date(tool_input.get("date"))
+            rows, _ = self._run_query(_SQL_DAILY_SUMMARY, [target_date], timeout_seconds)
+            return {"date": target_date, "found": bool(rows), "summary": rows[0] if rows else None}
+
+        if name == TOOL_FLAGGED_TRANSACTIONS:
+            _reject_unknown_keys(tool_input, {"date", "flag_type", "limit"})
+            target_date = _validate_date(tool_input.get("date"))
+            flag_type = _validate_flag_type(tool_input.get("flag_type"))
+            limit = _validate_limit(tool_input.get("limit"))
+            sql = _SQL_FLAGGED_TEMPLATE.format(flag_column=FLAG_COLUMNS[flag_type], limit=limit)
+            rows, _ = self._run_query(sql, [target_date], timeout_seconds)
+            matched = rows[0].pop("matched_count", len(rows)) if rows else 0
+            for row in rows[1:]:
+                row.pop("matched_count", None)
+            for row in rows:
+                if isinstance(row.get("account_id"), str):
+                    row["account_id"] = mask_account_id(row["account_id"])
+            return {
+                "date": target_date,
+                "flag_type": flag_type,
+                "matched_count": matched,
+                "returned_count": len(rows),
+                "transactions": rows,
+            }
+
+        if name == TOOL_QUARANTINE_REASONS:
+            _reject_unknown_keys(tool_input, {"date"})
+            target_date = _validate_date(tool_input.get("date"))
+            rows, truncated = self._run_query(
+                _SQL_QUARANTINE_REASONS, [target_date], timeout_seconds
+            )
+            return {"date": target_date, "reasons": rows, "truncated": truncated}
+
+        raise ToolInputError(f"未定義のツールです: {name}")
+
+    def _run_query(
+        self, sql: str, parameters: list[str], timeout_seconds: float
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """パラメーター化クエリを実行し、期限内に完了した結果を（行一覧, 切り捨て有無）で返す。
+
+        各 API 呼び出しは「最悪所要時間で完了しても期限を超えない」場合にのみ開始するため、
+        照会全体の所要時間は timeout_seconds（上限 MAX_QUERY_SECONDS）を超えない。
+        """
+        deadline = self._clock() + min(timeout_seconds, MAX_QUERY_SECONDS)
+        try:
+            self._ensure_time_for_call(deadline)
+            started = self._athena.start_query_execution(
+                QueryString=sql,
+                QueryExecutionContext={"Database": self._settings.database},
+                WorkGroup=self._settings.workgroup,
+                ExecutionParameters=[_quote_literal(p) for p in parameters],
+            )
+            query_id = started["QueryExecutionId"]
+            state, reason = self._wait_for_completion(query_id, deadline)
+            if state != "SUCCEEDED":
+                LOGGER.warning(
+                    "Athena 照会が完了しませんでした: state=%s, reason=%s", state, reason
+                )
+                raise ToolExecutionError("監査データの照会に失敗しました。")
+            self._ensure_time_for_call(deadline)
+            result = self._athena.get_query_results(
+                QueryExecutionId=query_id, MaxResults=MAX_RESULT_ROWS + 1
+            )
+        except (ClientError, BotoCoreError) as exc:
+            LOGGER.warning("Athena の呼び出しに失敗しました", exc_info=True)
+            raise ToolExecutionError("監査データの照会に失敗しました。") from exc
+        return _parse_result_set(result.get("ResultSet", {})), bool(result.get("NextToken"))
+
+    def _has_time_for_call(self, deadline: float, extra_seconds: float = 0.0) -> bool:
+        """API 呼び出し 1 回分の最悪所要時間（と追加待機時間）が期限内に収まるか。"""
+        return self._clock() + extra_seconds + ATHENA_CALL_WORST_CASE_SECONDS <= deadline
+
+    def _ensure_time_for_call(self, deadline: float) -> None:
+        if not self._has_time_for_call(deadline):
+            raise ToolExecutionError(_TIME_LIMIT_MESSAGE)
+
+    def _wait_for_completion(self, query_id: str, deadline: float) -> tuple[str, str]:
+        """クエリの完了を期限までポーリングし、期限超過時はクエリを停止する。"""
+        while True:
+            self._ensure_time_for_call(deadline)
+            status = self._athena.get_query_execution(QueryExecutionId=query_id)
+            state_info = status["QueryExecution"]["Status"]
+            state = str(state_info.get("State", ""))
+            if state in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+                return state, str(state_info.get("StateChangeReason", ""))
+            # 次回のポーリングに加え、完了後の結果取得 1 回分の時間が残らない場合は打ち切る
+            if not self._has_time_for_call(
+                deadline, POLL_INTERVAL_SECONDS + ATHENA_CALL_WORST_CASE_SECONDS
+            ):
+                self._stop_query(query_id, deadline)
+                raise ToolExecutionError(_TIME_LIMIT_MESSAGE)
+            self._sleep(POLL_INTERVAL_SECONDS)
+
+    def _stop_query(self, query_id: str, deadline: float) -> None:
+        """期限超過したクエリを停止する。
+
+        停止は回答の時間予算を消費しないよう、期限内に完了できる場合のみ実行する。
+        実行できない場合もワークグループのスキャン量上限により課金は抑止される。
+        停止失敗は応答を妨げないよう警告ログのみとする。
+        """
+        if not self._has_time_for_call(deadline):
+            LOGGER.warning("残り時間不足のため Athena クエリを停止しません: query_id=%s", query_id)
+            return
+        try:
+            self._athena.stop_query_execution(QueryExecutionId=query_id)
+        except (ClientError, BotoCoreError):
+            LOGGER.warning(
+                "Athena クエリの停止に失敗しました: query_id=%s", query_id, exc_info=True
+            )
+
+
+def _parse_result_set(result_set: dict[str, Any]) -> list[dict[str, Any]]:
+    """GetQueryResults の ResultSet（先頭行は列見出し）を辞書の一覧へ変換する。"""
+    columns = result_set.get("ResultSetMetadata", {}).get("ColumnInfo", [])
+    names = [str(c["Name"]) for c in columns]
+    types = [str(c.get("Type", "varchar")) for c in columns]
+    rows = result_set.get("Rows", [])[1:]
+    parsed: list[dict[str, Any]] = []
+    for row in rows:
+        values = [cell.get("VarCharValue") for cell in row.get("Data", [])]
+        parsed.append(
+            {
+                name: _convert_value(value, col_type)
+                for name, value, col_type in zip(names, values, types, strict=False)
+            }
+        )
+    return parsed

@@ -107,9 +107,9 @@ resource "aws_security_group" "interface_endpoints" {
   })
 }
 
-# 有料の Interface VPC Endpoint（Bedrock Runtime・SNS）
+# 有料の Interface VPC Endpoint（Bedrock Runtime・SNS・Athena）
 # - FinOps 方針により変数フラグで切替制御し、時間課金を抑えるため先頭 N 個の AZ（既定 1 AZ）のみに配置する
-# - 無効時は VPC 内 Lambda から Bedrock・SNS へ到達できないため、デモ実施時のみ有効化し検証後に無効化する運用とする
+# - 無効時は VPC 内 Lambda から Bedrock・SNS・Athena へ到達できないため、デモ実施時のみ有効化し検証後に無効化する運用とする
 resource "aws_vpc_endpoint" "interface" {
   for_each = var.enable_private_endpoints ? toset(var.interface_endpoint_services) : toset([])
 

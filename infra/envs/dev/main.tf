@@ -18,6 +18,8 @@ module "network" {
   private_subnet_cidrs        = var.private_subnet_cidrs
   enable_private_endpoints    = var.enable_private_endpoints
   interface_endpoint_az_count = 1
+  # 会話 API の照会ツール（Athena）を含む 3 サービス。有効化時のみ作成され、時間課金は AZ・サービス単位
+  interface_endpoint_services = ["bedrock-runtime", "sns", "athena"]
 }
 
 # ストレージ基盤（SSE-S3 暗号化・パブリックアクセス完全遮断の 3層バケット）
@@ -122,6 +124,11 @@ module "compute" {
   output_guardrail_id           = module.bedrock.output_guardrail_id
   output_guardrail_arn          = module.bedrock.output_guardrail_arn
   output_guardrail_version      = module.bedrock.output_guardrail_version
+
+  athena_workgroup_name     = module.analytics.athena_workgroup_name
+  athena_workgroup_arn      = module.analytics.athena_workgroup_arn
+  athena_database_name      = module.analytics.dbt_database_names["marts"]
+  athena_results_bucket_arn = module.analytics.athena_results_bucket_arn
 
   alerts_topic_arn         = module.monitoring.sns_topic_arn
   validator_log_group_name = module.monitoring.log_group_names[local.validator_log_group_name]

@@ -93,8 +93,8 @@ flowchart TB
 | VPC | `10.0.0.0/16`、DNS ホスト名・DNS 解決を有効化（Interface Endpoint のプライベート DNS 利用のため） |
 | サブネット | プライベートサブネット 2 つ（`10.0.1.0/24`：1a、`10.0.2.0/24`：1c）。パブリックサブネット・Internet Gateway・NAT Gateway は作成しない |
 | Gateway Endpoint | S3・DynamoDB を常時作成（無料）し、プライベートルートテーブルへ関連付ける |
-| Interface Endpoint | Bedrock Runtime・SNS を `enable_private_endpoints = true` の場合のみ 1 AZ に作成（時間課金のため既定は無効） |
-| 到達性 | Interface Endpoint 無効時、VPC 内 Lambda から Bedrock・SNS へは到達不可。会話 API は接続タイムアウト 2 秒で `503` を返却する |
+| Interface Endpoint | Bedrock Runtime・SNS・Athena を `enable_private_endpoints = true` の場合のみ 1 AZ に作成（時間課金のため既定は無効） |
+| 到達性 | Interface Endpoint 無効時、VPC 内 Lambda から Bedrock・SNS・Athena へは到達不可。会話 API は接続タイムアウト 2 秒で `503` を返却する |
 
 ### 2.3 Terraform モジュール構成
 
@@ -107,7 +107,7 @@ flowchart TB
 | `analytics` | Glue データベース・テーブル（パーティション射影）、dbt 出力用 Glue データベース、Athena クエリ結果バケット、Athena Workgroup | `storage` |
 | `chat_history` | DynamoDB テーブル（オンデマンド・TTL） | なし |
 | `auth` | Cognito ユーザープール、アプリクライアント | なし |
-| `compute` | Lambda 2 関数、IAM ロール・インラインポリシー、Lambda 用セキュリティグループ、S3 イベント通知 | `network`・`storage`・`chat_history`・`bedrock`・`monitoring` |
+| `compute` | Lambda 2 関数、IAM ロール・インラインポリシー、Lambda 用セキュリティグループ、S3 イベント通知 | `network`・`storage`・`analytics`・`chat_history`・`bedrock`・`monitoring` |
 | `api` | HTTP API、JWT オーソライザー、ルート、`$default` ステージ、Lambda 呼び出し許可 | `compute`・`auth`・`monitoring` |
 
 ---
@@ -148,7 +148,8 @@ flowchart TB
 | モデル呼び出し | Bedrock Converse API（dev 既定：`apac.amazon.nova-lite-v1:0`、承認後：`jp.anthropic.claude-haiku-5-5`） |
 | Guardrail 適用 | ApplyGuardrail を入力（入力評価用 Guardrail）・出力（出力評価用 Guardrail）の 2 回呼び出す |
 | 会話文脈 | 同一セッションの直近 10 件をモデルへ渡す |
-| タイムアウト予算 | ApplyGuardrail 最大 5 秒 × 2 回、Converse 最大 17 秒、合計 27 秒以内。各クライアントの接続タイムアウトは 2 秒、再試行なし |
+| 監査データ照会 | Converse の tool use で固定 3 ツール（3.2.1 参照）を提供し、Athena のパラメーター化クエリで marts 層を照会する（最大 3 回） |
+| タイムアウト予算 | リクエスト全体の処理期限を 27 秒（Lambda の残り時間 − 2 秒の方が短い場合はそちら）とする。ApplyGuardrail は 1 回最大 5 秒（接続 2 秒＋読取 3 秒）、Converse は 1 回最大 12 秒（接続 2 秒＋読取 10 秒）、Athena API は 1 回最大 2 秒（接続 1 秒＋読取 1 秒）で、いずれも再試行なし。各 Converse 呼び出しの前に「Converse 最悪所要時間 12 秒＋出力 Guardrail・保存の確保時間 6 秒」が残っていることを確認し、照会ツールには残り時間からその分を差し引いた時間（上限 8 秒）のみを与える |
 
 **API 仕様**
 
@@ -168,6 +169,32 @@ flowchart TB
 | `503` | Bedrock Runtime へ接続できない（Interface Endpoint 無効時など） |
 
 Guardrail による遮断は業務上の正常系として `200`・`"blocked": true` を返却し、利用者へ日本語の遮断メッセージを表示する。
+
+#### 3.2.1 監査データ照会ツール（`src/chat_api/tools.py`）
+
+| ツール | 参照テーブル（`<prefix>_marts`） | 引数と検証 | 返却内容 |
+| :--- | :--- | :--- | :--- |
+| `get_daily_compliance_summary` | `mart_daily_compliance_summary` | `date`：`YYYY-MM-DD` 形式かつ実在日 | 取込件数・正常件数・隔離件数・隔離率・合計金額・各フラグ件数 |
+| `list_flagged_transactions` | `mart_transaction_risk_flags` | `date`、`flag_type`：any / high_value / late_night / frequent_account / pii_suspected、`limit`：1〜20 の整数（既定 10） | 取引 ID、伏字化した口座 ID（末尾 3 桁のみ表示）、金額、取引先名、取引日時（JST）、各フラグ、該当件数 |
+| `get_quarantine_reason_summary` | `mart_quarantine_reason_summary` | `date` | 隔離理由別の件数・当日の隔離取引に占める割合 |
+
+- モデルには SQL を生成させない。クエリは固定文字列とし、抽出条件の列名は列挙値と列名の対応表からのみ選択し、`LIMIT` は検証済みの整数のみを埋め込む。日付は `ExecutionParameters` で渡す（Athena の仕様により単一引用符で囲んだ文字列リテラルとして渡し、値は日付形式に限定する）。
+- 未定義のツール名・引数、形式不正の値は Athena を呼び出さずにエラー結果として返し、モデルが利用者へ説明できるようにする。
+- 備考欄（`memo`）は照会・返却しない。
+- 1 回の応答で実行するツールは 3 件まで、tool use の往復は 3 回までとする。いずれもモデルの要求ごとに必ず結果（エラーを含む）を返し、Converse の制約（toolUse と toolResult の対応）を満たす。
+- 照会結果は会話履歴へ保存しない。最終回答には出力評価用 Guardrail を適用し、マスキング後の本文のみを保存する。
+- 照会はスキャン量上限付きワークグループで実行する。期限内に完了しない照会は、停止の呼び出しが期限内に収まる場合のみ停止する（収まらない場合もスキャン量上限により課金は抑止される）。
+
+#### 3.2.2 監査相談画面（`frontend/`）
+
+| 項目 | 設計 |
+| :--- | :--- |
+| 実行形態 | 利用者の端末で Streamlit をローカル起動する（AWS 上には配置しない） |
+| 認証 | Streamlit のサーバー側で Cognito の `USER_PASSWORD_AUTH` を実行し、ID トークンをセッション状態にのみ保持する。初回サインイン時の `NEW_PASSWORD_REQUIRED` は画面上で利用者本人が新しいパスワードを設定する |
+| API 呼び出し | `POST /chat`・`GET /sessions/{session_id}/messages` をサーバー側から `Authorization: Bearer <ID トークン>` で呼び出す（ブラウザから直接呼び出さないため CORS は不要） |
+| 接続設定 | 環境変数 `FIN_AUDIT_CHAT_API_URL`・`FIN_AUDIT_COGNITO_CLIENT_ID`（未設定時は `terraform output`）。URL は `https://` のみ許可 |
+| エラー表示 | 会話 API の日本語エラー（`error`）を優先し、API Gateway の英語メッセージは表示せずステータスに応じた日本語文言へ置き換える。`401` はサインアウトして再サインインを案内する |
+| 状態管理 | 利用者ごとの状態（トークン・会話）は `st.session_state` のみに保持し、キャッシュ（`st.cache_resource`）には接続設定と認証情報を持たない Cognito クライアントのみを保持する |
 
 ### 3.3 Bedrock Guardrails
 
@@ -193,6 +220,7 @@ Guardrail による遮断は業務上の正常系として `200`・`"blocked": t
 | dbt 出力用データベース | `<prefix>_staging` / `<prefix>_marts` を Terraform で作成し、dbt-athena はテーブル・ビューの作成のみを行う。destroy 時はデータベースごと削除される |
 | Athena Workgroup | 1 クエリあたりスキャン量上限 100 MiB、クエリ結果は専用バケットの `query-results/` に SSE-S3 で保存し 7 日で削除、Workgroup 設定の上書きを禁止 |
 | dbt | target `local` は DuckDB アダプターでローカルデータレイク（`data/lake/`）を、target `athena` は dbt-athena で上記 Glue テーブルを参照する。staging はビュー、marts はテーブルとして作成し、Athena のテーブルデータは結果バケットの `dbt/` 配下に保存して 30 日で削除する |
+| 会話 API からの照会 | 会話 API Lambda は marts 層の 3 テーブルのみを照会する。Athena は呼び出し元の権限で Glue・S3 を参照するため、Lambda には該当テーブルの `glue:Get*` と `dbt/` 配下の読み取り、`query-results/` の読み書きを付与する |
 | アダプター差異の吸収 | DuckDB と Athena（Trino）で異なる関数・型の扱いは `macros/cross_db.sql` のディスパッチマクロで切り替える。特に Athena ではタイムゾーン付き timestamp を timestamp へ cast すると UTC 換算になるため、JST の壁時計時刻は文字列化を経由して生成し、回帰テスト `assert_jst_wall_clock_preserved` で検証する |
 
 ### 3.5 監視・通知
@@ -241,6 +269,7 @@ sequenceDiagram
     participant GI as 入力評価用 Guardrail
     participant DDB as DynamoDB
     participant M as Bedrock（Converse）
+    participant ATH as Athena（marts 層）
     participant GO as 出力評価用 Guardrail
     participant SNS as SNS
 
@@ -252,8 +281,14 @@ sequenceDiagram
         L-->>U: 200（blocked: true、遮断メッセージ）
     else 入力を許可（PII はマスキング済み）
         L->>DDB: 直近 10 件の履歴を取得（pk = USER#sub#SESSION#id）
-        L->>M: Converse（マスキング済み入力＋履歴）
-        L->>GO: ApplyGuardrail（OUTPUT）
+        L->>M: Converse（マスキング済み入力＋履歴、toolConfig）
+        opt 監査データの照会が必要（最大 3 回）
+            M-->>L: toolUse（固定ツール名・引数）
+            L->>ATH: 引数を検証し、パラメーター化クエリを実行（marts 層）
+            ATH-->>L: 集計結果（口座 ID は伏字化、備考欄なし）
+            L->>M: Converse（toolResult）
+        end
+        L->>GO: ApplyGuardrail（OUTPUT、最終回答）
         alt 応答が遮断
             L->>SNS: 日本語アラート
             L-->>U: 200（blocked: true、遮断メッセージ）
@@ -266,6 +301,7 @@ sequenceDiagram
 
 - 遮断時は会話履歴へ保存しない。
 - 会話履歴にはマスキング後のテキストのみを保存し、生の個人情報を永続化しない。
+- 照会ツールの結果は会話履歴へ保存しない（保存するのは利用者の質問と最終回答のみ）。
 
 ---
 
@@ -346,6 +382,7 @@ flowchart LR
     S1 --> M2["mart_daily_compliance_summary"]
     S3 --> M2
     M1 --> M2
+    S3 --> M3["mart_quarantine_reason_summary"]
 ```
 
 | モデル | 粒度 | 主な列 |
@@ -355,6 +392,7 @@ flowchart LR
 | `stg_quarantined_transactions` | 隔離取引 | 原文の各項目、`quarantine_reason`、`partition_date` |
 | `mart_transaction_risk_flags` | 取引 | `is_high_value`、`is_late_night`、`is_frequent_account`、`is_pii_suspected`、`risk_flag_count`（0〜4）、`is_flagged` |
 | `mart_daily_compliance_summary` | 取込パーティション日付 | `source_row_count`、`processed_count`、`quarantined_count`、`quarantine_rate`、`total_amount_jpy`、各フラグ件数、`flagged_count` |
+| `mart_quarantine_reason_summary` | 取込パーティション日付 × 隔離理由 | `quarantine_reason`（「 / 」区切りを分解した 1 件）、`quarantined_count`、`quarantined_tx_share`（当日の隔離取引に占める割合） |
 
 **リスクフラグの判定規則**（閾値は `dbt_project.yml` の vars で管理）
 
@@ -367,7 +405,7 @@ flowchart LR
 
 フラグは要確認取引の抽出を目的とし、不正の確定を意味しない。
 
-**データテスト**：`not_null`、`unique`、`accepted_values`、独自テスト `positive_value`、件数突合テスト `assert_daily_row_count_reconciliation`（取込日ごとに「取込件数 = 正常件数 + 隔離件数」を検査）、JST 変換の回帰テスト `assert_jst_wall_clock_preserved` の計 21 件。
+**データテスト**：`not_null`、`unique`、`accepted_values`、独自テスト `positive_value`、件数突合テスト `assert_daily_row_count_reconciliation`（取込日ごとに「取込件数 = 正常件数 + 隔離件数」を検査）、JST 変換の回帰テスト `assert_jst_wall_clock_preserved`、隔離理由別集計の一意性テスト `assert_quarantine_reason_summary_unique`・日付単位の整合性テスト `assert_quarantine_reason_covers_all` の計 29 件。
 
 ---
 
@@ -380,7 +418,7 @@ flowchart LR
 | 利用者管理 | Cognito ユーザープール。自己サインアップ禁止（管理者のみ作成可能） |
 | パスワードポリシー | 最小 12 文字（大文字・小文字・数字・記号を要求） |
 | トークン | アクセストークン・ID トークン 60 分、リフレッシュトークン 1 日 |
-| 認証フロー | SRP 認証。dev 環境のみ CLI 検証用に `USER_PASSWORD_AUTH` を許可（本番は無効化） |
+| 認証フロー | SRP 認証。dev 環境のみ CLI 検証・ローカル画面（`frontend/`）用に `USER_PASSWORD_AUTH` を許可（本番は無効化し、画面は SRP 認証へ切り替える） |
 | API 認可 | HTTP API の JWT オーソライザーで署名・発行者（issuer）・audience（アプリクライアント ID）を検証 |
 | 利用者識別 | Lambda は検証済みクレーム `sub` のみを `user_id` として採用。リクエスト本文・ヘッダーの利用者 ID は使用しない |
 
@@ -395,7 +433,7 @@ flowchart LR
 | ロール | 許可内容 |
 | :--- | :--- |
 | 検証 Lambda | raw バケットの `GetObject`、processed バケットの `GetObject`・`PutObject`・`ListBucket`（出力済みファイルの存在確認による冪等性チェック）、quarantine バケットの `PutObject`、自関数のロググループへの書き込み、VPC 内 ENI 操作 |
-| 会話 API Lambda | 会話履歴テーブルの `PutItem`・`Query`、推論プロファイル ARN および当該プロファイル経由に限定した基盤モデル ARN への `InvokeModel`、2 つの Guardrail と Guardrail プロファイル ARN への `ApplyGuardrail`、アラートトピックへの `Publish`、自関数のロググループへの書き込み、VPC 内 ENI 操作 |
+| 会話 API Lambda | 会話履歴テーブルの `PutItem`・`Query`、推論プロファイル ARN および当該プロファイル経由に限定した基盤モデル ARN への `InvokeModel`、2 つの Guardrail と Guardrail プロファイル ARN への `ApplyGuardrail`、アラートトピックへの `Publish`、自関数のロググループへの書き込み、VPC 内 ENI 操作、照会ツール用にスキャン量上限付きワークグループへの `StartQueryExecution`・`GetQueryExecution`・`GetQueryResults`・`StopQueryExecution`、marts 層の Glue カタログ・データベース・参照対象 3 テーブルへの `GetDatabase`・`GetTable`・`GetPartitions`、Athena 結果バケットの `GetBucketLocation`・プレフィックス条件付き `ListBucket`・`dbt/` 配下の `GetObject`・`query-results/` 配下の読み書き |
 
 - すべてのポリシーで対象リソースの ARN を明示し、ワイルドカード `*` による権限付与を行わない（AWS 仕様上リソース指定ができない ENI 操作を除く）。
 - 推論プロファイルのルーティング先基盤モデル ARN は data source から動的に取得するため、モデル切替時に IAM の修正は不要。
@@ -420,6 +458,7 @@ flowchart LR
 
 - 入力・出力の両方に Guardrail を適用する二段検査とし、入力側のマスキング結果（ApplyGuardrail の出力テキスト）をモデル入力・会話履歴の双方に採用する。
 - Guardrail が介入したにもかかわらず出力テキストが欠落した場合は `500` を返却し、原文での処理継続を禁止する（フェイルクローズ）。
+- 監査データの照会は固定ツールのみとし、モデルが生成した文字列を SQL として実行しない。照会結果は口座 ID を伏字化し、備考欄を含めない。
 - 遮断時は SNS へ日本語アラートを通知する。アラートには検知箇所（利用者入力・モデル応答）、遮断カテゴリ、Cognito の `sub`、セッション ID、検知日時を含め、入力内容・応答内容は含めない。
 
 ### 6.7 開発プロセス上の統制
@@ -480,7 +519,7 @@ flowchart LR
 | リソース | 課金体系 | 想定費用 |
 | :--- | :--- | :--- |
 | VPC・サブネット・Gateway Endpoint・セキュリティグループ | 無料 | なし |
-| Interface Endpoint（2 サービス × 1 AZ） | 時間課金＋データ処理量 | 無効時はなし。有効化したまま放置すると月額上限を大幅に超過するため、デモ時間内に限定する |
+| Interface Endpoint（3 サービス × 1 AZ：Bedrock Runtime・SNS・Athena） | 時間課金＋データ処理量 | 無効時はなし。有効時は約 $0.042／時（2 時間のデモで約 $0.1、データ処理量を含め約 $0.2 以内）。有効化したまま放置すると約 $31／月となり月額上限を大幅に超過するため、デモ時間内に限定する |
 | Lambda・API Gateway・DynamoDB・SNS | リクエスト従量 | 検証規模では無料利用枠内またはごく少額 |
 | S3・Glue Data Catalog | 保存量・リクエスト従量 | 模擬データ規模ではごく少額 |
 | Athena | スキャン量従量 | スキャン上限とパーティション射影により少額 |
@@ -589,6 +628,8 @@ flowchart LR
 | 誤遮断 | 正当な監査質問の一部（なりすまし対策・カード不正利用の監視指標）が金融詐欺の拒否トピックにより入力時に遮断される（2026-12-19 実測：正当な質問 24/30 回許可、悪意ある質問 39/39 回遮断） |
 | 出力側の検知 | モデル応答に対する資金洗浄・金融詐欺の検知は出力側 MISCONDUCT（MEDIUM）のみが担う |
 | dbt の個人情報判定 | 半角数字の定型パターンのみを検知し、全角数字・他の桁構成は対象外 |
+| 照会ツール | 取込日単位の固定 3 種のみで、期間集計・任意条件での検索には対応しない。Athena の照会は 1 回最大 6 秒で打ち切るため、Endpoint 作成直後などは案内文を返す場合がある |
+| 監査相談画面 | ローカル実行専用で `USER_PASSWORD_AUTH` に依存する。トークンの自動更新は行わず、有効期限（60 分）切れ時は再サインインを求める |
 | dbt-athena の出力保持 | `dbt/` 配下のデータは 30 日で削除されるがテーブル定義は残るため、期限後は `dbt build --target athena` で再生成する |
 | CI/CD | state がローカル管理のため、CI は検査のみで plan / apply は行わない |
 

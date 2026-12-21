@@ -35,7 +35,7 @@ variable "private_subnet_cidrs" {
 }
 
 variable "enable_private_endpoints" {
-  description = "有料の Interface Endpoint（Bedrock Runtime・SNS、1 AZ 配置）を有効化するフラグ（既定値 false、Bedrock 連携のデモ実施時のみ一時的に true とし終了後に false へ戻す）"
+  description = "有料の Interface Endpoint（Bedrock Runtime・SNS・Athena の 3 サービス、1 AZ 配置）を有効化するフラグ（既定値 false、Bedrock 連携のデモ実施時のみ一時的に true とし終了後に false へ戻す）"
   type        = bool
   default     = false
 }

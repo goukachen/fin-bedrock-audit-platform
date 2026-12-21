@@ -5,6 +5,8 @@
 - 完全ステートレス設計とし、AWS クライアント・設定値・会話履歴をモジュールレベルに保持しない。
 - 入力・出力の双方に Bedrock Guardrail を適用し、遮断時は会話履歴へ保存せず
   SNS で日本語アラートを通知する。
+- Athena 設定（ATHENA_WORKGROUP・ATHENA_DATABASE）がある場合は、固定の照会ツールを
+  Converse の tool use で提供し、集計済み監査データに基づく回答を生成する。
 """
 
 from __future__ import annotations
@@ -29,9 +31,15 @@ from botocore.exceptions import (
     ReadTimeoutError,
 )
 
-from chat_api.assistant import build_conversation, generate_reply
+from chat_api.assistant import (
+    REQUEST_BUDGET_SECONDS,
+    Deadline,
+    build_conversation,
+    generate_reply,
+)
 from chat_api.guardrail import SOURCE_INPUT, SOURCE_OUTPUT, GuardrailResult, apply_guardrail
 from chat_api.history import ROLE_ASSISTANT, ROLE_USER, ChatHistoryRepository
+from chat_api.tools import ATHENA_CLIENT_CONFIG, AthenaToolExecutor, AthenaToolSettings
 
 LOGGER = logging.getLogger(__name__)
 
@@ -45,11 +53,19 @@ MAX_LIST_LIMIT = 100
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 
-# タイムアウト予算（Lambda 29 秒・API Gateway 統合上限 30 秒以内に日本語エラーを返却するため）
-# - ApplyGuardrail：接続 2 秒 + 読取 3 秒、再試行なし → 最大 5 秒 × 2 回（入力・出力）= 10 秒
-# - Converse     ：接続 2 秒 + 読取 15 秒、再試行なし → 最大 17 秒（思考トークン生成分を考慮）
-# - Bedrock 呼び出し合計最大 27 秒（DynamoDB は Gateway Endpoint 経由で通常数十ミリ秒）
+# タイムアウト予算（Lambda 29 秒・API Gateway 統合上限 30 秒以内に日本語の応答を返却するため）
+# - リクエスト全体の処理期限 REQUEST_BUDGET_SECONDS（27 秒、
+#   Lambda の残り時間がより短い場合はそちらを優先）
+# - ApplyGuardrail：接続 2 秒 + 読取 3 秒、再試行なし → 最大 5 秒 × 2 回（入力・出力）
+# - Converse     ：接続 2 秒 + 読取 10 秒、再試行なし → 1 回最大 12 秒
+# - Athena 照会  ：1 回最大 8 秒（API 呼び出しは 1 回最悪 2 秒・再試行なし。最悪所要時間で
+#   期限内に完了できる場合のみ各呼び出しを開始し、期限超過時は時間が残る場合のみクエリを停止）
+# tool use ループは、各モデル呼び出しの前に
+# 「Converse 最悪所要時間 + 出力側 Guardrail・保存の確保時間」が残っていることを確認し、
+# 不足する場合は照会を打ち切って日本語の案内文を回答とする（chat_api.assistant）
 # Interface Endpoint 無効時（デモ時以外）は接続タイムアウト 2 秒で即座に 503 を返却する
+# Lambda の残り時間から差し引く安全余裕（応答の直列化・ネットワーク転送分）
+LAMBDA_SAFETY_MARGIN_SECONDS = 2.0
 _GUARDRAIL_CLIENT_CONFIG = Config(
     connect_timeout=2,
     read_timeout=3,
@@ -57,7 +73,7 @@ _GUARDRAIL_CLIENT_CONFIG = Config(
 )
 _CONVERSE_CLIENT_CONFIG = Config(
     connect_timeout=2,
-    read_timeout=15,
+    read_timeout=10,
     retries={"mode": "standard", "total_max_attempts": 1},
 )
 _SUPPORT_CLIENT_CONFIG = Config(
@@ -98,6 +114,14 @@ class ChatSettings:
     output_guardrail_id: str
     output_guardrail_version: str
     alert_topic_arn: str
+    # 照会ツールの実行先（両方が設定された場合のみツールを有効化する）
+    athena_workgroup: str = ""
+    athena_database: str = ""
+
+    @property
+    def tools_enabled(self) -> bool:
+        """Athena 照会ツールを提供するか（ワークグループとデータベースの双方が設定済み）。"""
+        return bool(self.athena_workgroup and self.athena_database)
 
     @classmethod
     def from_env(cls) -> ChatSettings:
@@ -127,6 +151,8 @@ class ChatSettings:
             output_guardrail_id=values["output_guardrail_id"],
             output_guardrail_version=values["output_guardrail_version"],
             alert_topic_arn=values["alert_topic_arn"],
+            athena_workgroup=os.environ.get("ATHENA_WORKGROUP", "").strip(),
+            athena_database=os.environ.get("ATHENA_DATABASE", "").strip(),
         )
 
 
@@ -138,6 +164,7 @@ class AwsClients:
     bedrock: Any
     sns: Any
     guardrail: Any = None
+    athena: Any = None
 
     @property
     def guardrail_client(self) -> Any:
@@ -153,6 +180,9 @@ def _create_clients(settings: ChatSettings) -> AwsClients:
         bedrock=boto3.client("bedrock-runtime", config=_CONVERSE_CLIENT_CONFIG),
         sns=boto3.client("sns", config=_SUPPORT_CLIENT_CONFIG),
         guardrail=boto3.client("bedrock-runtime", config=_GUARDRAIL_CLIENT_CONFIG),
+        athena=(
+            boto3.client("athena", config=ATHENA_CLIENT_CONFIG) if settings.tools_enabled else None
+        ),
     )
 
 
@@ -240,11 +270,22 @@ def _call_bedrock(func: Any, *args: Any, **kwargs: Any) -> Any:
         raise
 
 
+def _build_tool_executor(settings: ChatSettings, clients: AwsClients) -> AthenaToolExecutor | None:
+    """Athena 設定とクライアントがそろっている場合のみ照会ツール実行器を生成する。"""
+    if not settings.tools_enabled or clients.athena is None:
+        return None
+    return AthenaToolExecutor(
+        clients.athena,
+        AthenaToolSettings(workgroup=settings.athena_workgroup, database=settings.athena_database),
+    )
+
+
 def _handle_post_chat(
     event: dict[str, Any],
     user_id: str,
     settings: ChatSettings,
     clients: AwsClients,
+    deadline: Deadline,
 ) -> dict[str, Any]:
     """利用者の相談に Guardrail 適用済みのモデル応答を返し、会話履歴へ保存する。"""
     try:
@@ -296,7 +337,14 @@ def _handle_post_chat(
     history = repository.list_messages(user_id, session_id, limit=HISTORY_CONTEXT_LIMIT)
     conversation = build_conversation(history, input_check.text)
     user_created_at = datetime.now(UTC)
-    raw_reply = _call_bedrock(generate_reply, clients.bedrock, settings.model_id, conversation)
+    raw_reply = _call_bedrock(
+        generate_reply,
+        clients.bedrock,
+        settings.model_id,
+        conversation,
+        tool_executor=_build_tool_executor(settings, clients),
+        deadline=deadline,
+    )
 
     # 3. 出力側 Guardrail（不適切な応答・個人情報の混入を遮断またはマスキング）
     output_check = _call_bedrock(
@@ -372,8 +420,10 @@ def handle_request(
     event: dict[str, Any],
     settings: ChatSettings,
     clients: AwsClients,
+    deadline: Deadline | None = None,
 ) -> dict[str, Any]:
     """ルートキーに応じて各処理へ振り分け、例外を日本語エラー応答へ変換する。"""
+    deadline = deadline or Deadline(REQUEST_BUDGET_SECONDS)
     user_id = _extract_user_id(event)
     if user_id is None:
         return _error(401, "認証情報が確認できません。再度ログインしてください。")
@@ -381,7 +431,7 @@ def handle_request(
     route_key = event.get("routeKey")
     try:
         if route_key == ROUTE_POST_CHAT:
-            return _handle_post_chat(event, user_id, settings, clients)
+            return _handle_post_chat(event, user_id, settings, clients, deadline)
         if route_key == ROUTE_GET_MESSAGES:
             return _handle_get_messages(event, user_id, settings, clients)
         return _error(404, "指定された API は存在しません。")
@@ -399,6 +449,10 @@ def handle_request(
 
 def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """API Gateway HTTP API から呼び出される会話 API のエントリポイント。"""
-    del context  # ステートレス設計のため未使用引数を明示破棄
+    budget = REQUEST_BUDGET_SECONDS
+    remaining_ms = getattr(context, "get_remaining_time_in_millis", None)
+    if callable(remaining_ms):
+        budget = min(budget, remaining_ms() / 1000 - LAMBDA_SAFETY_MARGIN_SECONDS)
+    deadline = Deadline(budget)
     settings = ChatSettings.from_env()
-    return handle_request(event, settings, _create_clients(settings))
+    return handle_request(event, settings, _create_clients(settings), deadline)

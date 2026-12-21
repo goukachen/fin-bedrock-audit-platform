@@ -29,7 +29,7 @@
 | `vpc_cidr` | `string` | `"10.0.0.0/16"` | （記載なし・既定値） | dev 環境 VPC に割り当てる IPv4 CIDR ブロック |
 | `availability_zones` | `list(string)` | `["ap-northeast-1a", "ap-northeast-1c"]` | （記載なし・既定値） | プライベートサブネットを配置するアベイラビリティゾーン一覧 |
 | `private_subnet_cidrs` | `list(string)` | `["10.0.1.0/24", "10.0.2.0/24"]` | （記載なし・既定値） | プライベートサブネットの IPv4 CIDR ブロック一覧 |
-| `enable_private_endpoints` | `bool` | `false` | `false` | 有料の Interface Endpoint（Bedrock Runtime・SNS、1 AZ 配置）を有効化するフラグ（既定値 false、Bedrock 連携のデモ実施時のみ一時的に true とし終了後に false へ戻す） |
+| `enable_private_endpoints` | `bool` | `false` | `false` | 有料の Interface Endpoint（Bedrock Runtime・SNS・Athena の 3 サービス、1 AZ 配置）を有効化するフラグ（既定値 false、Bedrock 連携のデモ実施時のみ一時的に true とし終了後に false へ戻す） |
 | `bedrock_model_id` | `string` | `"apac.amazon.nova-lite-v1:0"` | `"apac.amazon.nova-lite-v1:0"` | 会話 API が使用する低単価 Bedrock 推論プロファイル ID（Anthropic モデル利用申請の承認待ちの間は apac.amazon.nova-lite-v1:0 を暫定利用し、承認後に jp.anthropic.claude-haiku-5-5 へ戻す） |
 | `enable_password_auth_flow` | `bool` | `true` | `true` | AWS CLI での動作検証用に Cognito の USER_PASSWORD_AUTH フローを許可するフラグ（dev 環境のみ true） |
 | `validator_layer_arns` | `list(string)` | `[]` | `[]` | 検証 Lambda に付与するレイヤー ARN 一覧（pyarrow を含む arm64 版 AWS SDK for pandas マネージドレイヤー ARN を terraform.tfvars で指定） |
@@ -40,7 +40,7 @@
 
 | 変数名 | 通常時 | 変更する場面 | 注意事項 |
 | :--- | :--- | :--- | :--- |
-| `enable_private_endpoints` | `false` | 会話 API のデモ・実機検証時のみ `true` | 時間課金のため検証後は直ちに `false` で apply する。作成直後 1〜2 分は接続タイムアウトとなる場合がある |
+| `enable_private_endpoints` | `false` | 会話 API のデモ・実機検証時のみ `true` | 時間課金（3 サービス × 1 AZ で約 $0.042／時）のため検証後は直ちに `false` で apply する。作成直後 1〜2 分は接続タイムアウトとなる場合がある |
 | `bedrock_model_id` | `"apac.amazon.nova-lite-v1:0"` | Anthropic モデルの利用承認後に `"jp.anthropic.claude-haiku-5-5"` | 許可モデルは bedrock モジュールの validation で限定。IAM の修正は不要 |
 | `validator_layer_arns` | `[]` | 検証 Lambda を実機で動かす場合 | 東京リージョン arm64 版 AWS SDK for pandas マネージドレイヤーの ARN（`arn:aws:lambda:ap-northeast-1:<AWS_ACCOUNT_ID>:layer:AWSSDKPandas-Python312-Arm64:<バージョン>` 形式）を AWS 公式ドキュメントから転記する。未指定の間は S3 イベント通知を作成しない |
 | `alert_email_addresses` | `[]` | アラートをメールで受信する場合 | 実在のメールアドレスはリポジトリにコミットしない。購読は受信者の確認操作で有効になる |
@@ -59,8 +59,8 @@
 | `vpc_cidr` | `string` | `"10.0.0.0/16"` | `"10.0.0.0/16"`（`vpc_cidr`） | VPC に割り当てる IPv4 CIDR ブロック |
 | `availability_zones` | `list(string)` | （必須） | `["ap-northeast-1a", "ap-northeast-1c"]`（`availability_zones`） | プライベートサブネットを配置するアベイラビリティゾーンの一覧 |
 | `private_subnet_cidrs` | `list(string)` | （必須） | `["10.0.1.0/24", "10.0.2.0/24"]`（`private_subnet_cidrs`） | プライベートサブネットに割り当てる IPv4 CIDR ブロックの一覧（availability_zones と同数） ※入力値検証あり |
-| `enable_private_endpoints` | `bool` | `false` | `false`（`enable_private_endpoints`） | 有料の Interface VPC Endpoint（AWS PrivateLink：Bedrock Runtime・SNS）を有効化するフラグ（dev 環境ではコスト最適化のため false を既定値とし、デモ実施時のみ true とする） |
-| `interface_endpoint_services` | `list(string)` | `["bedrock-runtime", "sns"]` | 既定値 | Interface VPC Endpoint を作成する AWS サービス名の一覧（com.amazonaws.<region>. 以降の部分） ※入力値検証あり |
+| `enable_private_endpoints` | `bool` | `false` | `false`（`enable_private_endpoints`） | 有料の Interface VPC Endpoint（AWS PrivateLink：Bedrock Runtime・SNS・Athena）を有効化するフラグ（dev 環境ではコスト最適化のため false を既定値とし、デモ実施時のみ true とする） |
+| `interface_endpoint_services` | `list(string)` | `["bedrock-runtime", "sns", "athena"]` | `["bedrock-runtime", "sns", "athena"]` | Interface VPC Endpoint を作成する AWS サービス名の一覧（com.amazonaws.<region>. 以降の部分） ※入力値検証あり |
 | `interface_endpoint_az_count` | `number` | `1` | `1` | Interface VPC Endpoint を配置する AZ 数（時間課金は AZ 単位のため dev 環境は 1 AZ を既定値とする） ※入力値検証あり |
 | `tags` | `map(string)` | `{}` | 既定値 | 全ネットワークリソースへ付与する追加共通タグ |
 
@@ -189,6 +189,13 @@
 | `output_guardrail_id` | `string` | （必須） | `module.bedrock.output_guardrail_id` | モデル応答の評価に適用する出力評価用 Bedrock Guardrail の ID（拒否トピックを持たない構成） |
 | `output_guardrail_arn` | `string` | （必須） | `module.bedrock.output_guardrail_arn` | 出力評価用 Bedrock Guardrail の ARN（bedrock:ApplyGuardrail の対象限定） |
 | `output_guardrail_version` | `string` | （必須） | `module.bedrock.output_guardrail_version` | 出力評価用 Bedrock Guardrail の固定バージョン |
+| `athena_workgroup_name` | `string` | （必須） | `module.analytics.athena_workgroup_name` | 会話 API の照会ツールがクエリを実行する Athena ワークグループ名（スキャン量上限付き） |
+| `athena_workgroup_arn` | `string` | （必須） | `module.analytics.athena_workgroup_arn` | 会話 API の照会ツールが使用する Athena ワークグループ ARN（athena:* 操作の対象限定） |
+| `athena_database_name` | `string` | （必須） | `module.analytics.dbt_database_names["marts"]` | 会話 API の照会ツールが参照する dbt marts 層の Glue データベース名 |
+| `athena_table_names` | `list(string)` | `["mart_daily_compliance_summary", "mart_transaction_risk_flags", "mart_quarantine_reason_summary"]` | 既定値 | 会話 API の照会ツールが参照する marts 層のテーブル名一覧（glue:Get* の対象限定） ※入力値検証あり |
+| `athena_results_bucket_arn` | `string` | （必須） | `module.analytics.athena_results_bucket_arn` | Athena クエリ結果・dbt テーブルデータを格納する S3 バケット ARN |
+| `athena_dbt_data_prefix` | `string` | `"dbt/"` | 既定値 | Athena 結果バケット内の dbt テーブルデータのプレフィックス（読み取りのみ許可） |
+| `athena_query_results_prefix` | `string` | `"query-results/"` | 既定値 | Athena 結果バケット内のクエリ結果のプレフィックス（ワークグループの出力先と一致させる） |
 | `alerts_topic_arn` | `string` | （必須） | `module.monitoring.sns_topic_arn` | コンプライアンス違反検知時の日本語アラート送信先 SNS トピック ARN |
 | `validator_log_group_name` | `string` | （必須） | `module.monitoring.log_group_names[local.validator_log_group_name]` | 検証 Lambda の出力先 CloudWatch Log Group 名（monitoring モジュールで保持期間 3 日として作成済み） |
 | `validator_log_group_arn` | `string` | （必須） | `module.monitoring.log_group_arns[local.validator_log_group_name]` | 検証 Lambda の出力先 CloudWatch Log Group ARN |
@@ -266,8 +273,10 @@ Terraform（compute モジュール）が設定する。値は他モジュール
 | `OUTPUT_GUARDRAIL_ID` | `output_guardrail_id` | 出力評価用 Guardrail の ID |
 | `OUTPUT_GUARDRAIL_VERSION` | `output_guardrail_version` | 出力評価用 Guardrail の固定バージョン |
 | `ALERT_TOPIC_ARN` | `alerts_topic_arn` | 遮断アラートの送信先 SNS トピック ARN |
+| `ATHENA_WORKGROUP` | `athena_workgroup_name` | 照会ツールの実行先 Athena ワークグループ（`fin-bedrock-audit-dev-workgroup`） |
+| `ATHENA_DATABASE` | `athena_database_name` | 照会ツールの参照先 Glue データベース（`fin_bedrock_audit_dev_marts`） |
 
-いずれも必須であり、未設定の場合は起動時に例外を送出する。
+`ATHENA_WORKGROUP`・`ATHENA_DATABASE` 以外は必須であり、未設定の場合は起動時に例外を送出する。`ATHENA_WORKGROUP`・`ATHENA_DATABASE` はいずれかが未設定の場合、照会ツールを提供せず従来どおりの応答のみを行う。
 
 ---
 
@@ -280,7 +289,32 @@ Terraform（compute モジュール）が設定する。値は他モジュール
 | `session_id` 形式 | 英数字・ハイフン 8〜64 文字 | 不一致時は `400` |
 | 履歴取得件数（`limit`） | 1〜100 | 範囲外は `400` |
 | AWS SDK 接続タイムアウト | 2 秒（再試行なし） | Interface Endpoint 無効時に即座に `503` を返却するため |
-| タイムアウト予算 | ApplyGuardrail 最大 5 秒 × 2 回、Converse 最大 17 秒 | 合計 27 秒以内（Lambda タイムアウト 29 秒、HTTP API 統合上限 30 秒） |
+| リクエスト処理期限（`REQUEST_BUDGET_SECONDS`） | 27 秒 | Lambda の残り時間 − 2 秒の方が短い場合はそちらを採用（Lambda タイムアウト 29 秒、HTTP API 統合上限 30 秒） |
+| ApplyGuardrail の最悪所要時間 | 5 秒（接続 2 秒＋読取 3 秒、再試行なし） | 入力・出力の 2 回 |
+| Converse の最悪所要時間（`CONVERSE_WORST_CASE_SECONDS`） | 12 秒（接続 2 秒＋読取 10 秒、再試行なし） | 各呼び出しの前に本値＋最終処理の確保時間が残っていることを確認する |
+| 最終処理の確保時間（`FINALIZE_RESERVE_SECONDS`） | 6 秒 | 出力 Guardrail と会話履歴の保存 |
+
+### 5.1 照会ツールの固定値（`src/chat_api/assistant.py`・`src/chat_api/tools.py`）
+
+| 項目 | 値 | 内容 |
+| :--- | :--- | :--- |
+| tool use の往復上限（`MAX_TOOL_ROUNDS`） | 3 回 | 超過時は案内文を回答とする |
+| 1 応答あたりのツール実行上限（`MAX_TOOL_CALLS_PER_ROUND`） | 3 件 | 超過分はエラー結果を返す |
+| 要確認取引の取得件数（`limit`） | 1〜20（既定 10） | 範囲外はエラー結果 |
+| 結果取得の最大行数（`MAX_RESULT_ROWS`） | 50 行 | 超過時は `truncated: true` |
+| 照会 1 回の最大待機時間（`MAX_QUERY_SECONDS`） | 8 秒 | 残り時間がより短い場合は短縮 |
+| Athena API の最悪所要時間（`ATHENA_CALL_WORST_CASE_SECONDS`） | 2 秒（接続 1 秒＋読取 1 秒、再試行なし） | 期限内に収まる場合のみ各呼び出しを開始する |
+| ポーリング間隔（`POLL_INTERVAL_SECONDS`） | 0.3 秒 | クエリ状態の確認間隔 |
+
+### 5.2 監査相談画面（`frontend/`）
+
+| 環境変数 | 既定値 | 内容 |
+| :--- | :--- | :--- |
+| `FIN_AUDIT_CHAT_API_URL` | `terraform output chat_api_endpoint` | 会話 API の URL（`https://` のみ許可） |
+| `FIN_AUDIT_COGNITO_CLIENT_ID` | `terraform output cognito_user_pool_client_id` | Cognito アプリクライアント ID |
+| `AWS_REGION` | `ap-northeast-1` | Cognito ユーザープールのリージョン |
+
+HTTP の待機時間は 35 秒（会話 API の Lambda タイムアウト 29 秒と HTTP API 統合上限 30 秒を上回る値）とし、ID トークンは有効期限の 60 秒前から使用しない。
 
 ---
 
