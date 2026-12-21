@@ -107,7 +107,8 @@ flowchart TB
 | `analytics` | Glue データベース・テーブル（パーティション射影）、dbt 出力用 Glue データベース、Athena クエリ結果バケット、Athena Workgroup | `storage` |
 | `chat_history` | DynamoDB テーブル（オンデマンド・TTL） | なし |
 | `auth` | Cognito ユーザープール、アプリクライアント | なし |
-| `compute` | Lambda 2 関数、IAM ロール・インラインポリシー、Lambda 用セキュリティグループ、S3 イベント通知 | `network`・`storage`・`analytics`・`chat_history`・`bedrock`・`monitoring` |
+| `audit_log`（AWS 未反映） | 監査ログバケット、CloudTrail 証跡、監査ログの Glue テーブル、監査専用 Athena Workgroup | `storage`・`analytics`・`chat_history` |
+| `compute` | Lambda 2 関数、IAM ロール・インラインポリシー、Lambda 用セキュリティグループ、S3 イベント通知 | `network`・`storage`・`analytics`・`chat_history`・`bedrock`・`monitoring`・`audit_log` |
 | `api` | HTTP API、JWT オーソライザー、ルート、`$default` ステージ、Lambda 呼び出し許可 | `compute`・`auth`・`monitoring` |
 
 ---
@@ -336,6 +337,7 @@ sequenceDiagram
 | processed | `fin-bedrock-audit-dev-processed-<AWS_ACCOUNT_ID>` | `transactions/dt=YYYY-MM-DD/<元ファイル名>.parquet` | 30 日 |
 | quarantine | `fin-bedrock-audit-dev-quarantine-<AWS_ACCOUNT_ID>` | `quarantine/dt=YYYY-MM-DD/<元ファイル名>_quarantine.csv` | 30 日 |
 | Athena クエリ結果 | `fin-bedrock-audit-dev-athena-results-<AWS_ACCOUNT_ID>` | `query-results/`（Workgroup 既定の出力先）、`dbt/<スキーマ>/<テーブル>/`（dbt-athena のテーブルデータ） | `query-results/` 7 日、`dbt/` 30 日 |
+| 監査ログ（AWS 未反映） | `fin-bedrock-audit-dev-audit-logs-<AWS_ACCOUNT_ID>` | `chat_events/dt=YYYY-MM-DD/<request_id>_<received\|completed>.json`（監査イベント）、`cloudtrail/AWSLogs/...`（CloudTrail）、`athena-results/`（監査専用 Workgroup の出力先） | 30 日 |
 
 バケット名のグローバル一意性を確保するため、末尾に AWS アカウント ID を付与する（本書ではマスキングして表記）。
 
@@ -455,9 +457,10 @@ flowchart LR
 | ロール | 許可内容 |
 | :--- | :--- |
 | 検証 Lambda | raw バケットの `GetObject`、processed バケットの `GetObject`・`PutObject`・`ListBucket`（出力済みファイルの存在確認による冪等性チェック）、quarantine バケットの `PutObject`、自関数のロググループへの書き込み、VPC 内 ENI 操作 |
-| 会話 API Lambda | 会話履歴テーブルの `PutItem`・`Query`、推論プロファイル ARN および当該プロファイル経由に限定した基盤モデル ARN への `InvokeModel`、2 つの Guardrail と Guardrail プロファイル ARN への `ApplyGuardrail`、アラートトピックへの `Publish`、自関数のロググループへの書き込み、VPC 内 ENI 操作、照会ツール用にスキャン量上限付きワークグループへの `StartQueryExecution`・`GetQueryExecution`・`GetQueryResults`・`StopQueryExecution`、marts 層の Glue カタログ・データベース・参照対象 5 テーブルへの `GetDatabase`・`GetTable`・`GetPartitions`、Athena 結果バケットの `GetBucketLocation`・プレフィックス条件付き `ListBucket`・`dbt/` 配下の `GetObject`・`query-results/` 配下の読み書き |
+| 会話 API Lambda | 会話履歴テーブルの `PutItem`・`Query`、推論プロファイル ARN および当該プロファイル経由に限定した基盤モデル ARN への `InvokeModel`、2 つの Guardrail と Guardrail プロファイル ARN への `ApplyGuardrail`、アラートトピックへの `Publish`、自関数のロググループへの書き込み、VPC 内 ENI 操作、照会ツール用にスキャン量上限付きワークグループへの `StartQueryExecution`・`GetQueryExecution`・`GetQueryResults`・`StopQueryExecution`、marts 層の Glue カタログ・データベース・参照対象 5 テーブルへの `GetDatabase`・`GetTable`・`GetPartitions`、Athena 結果バケットの `GetBucketLocation`・プレフィックス条件付き `ListBucket`・`dbt/` 配下の `GetObject`・`query-results/` 配下の読み書き、監査ログバケットの `chat_events/` 配下への `PutObject`（AWS 未反映） |
 
 - すべてのポリシーで対象リソースの ARN を明示し、ワイルドカード `*` による権限付与を行わない（AWS 仕様上リソース指定ができない ENI 操作を除く）。
+- 監査ログバケットのポリシーで、`chat_events/` への条件なしの書き込み（`If-None-Match` ヘッダーなし）を全主体に対して拒否し、記録済みの監査イベントの上書きを防止する。CloudTrail の配信は `aws:SourceArn` で本システムの証跡に限定する（AWS 未反映）。
 - 推論プロファイルのルーティング先基盤モデル ARN は data source から動的に取得するため、モデル切替時に IAM の修正は不要。
 - セキュリティグループ・IAM ロールの `description` は AWS 仕様により ASCII のみ受け付けるため英語で記載し、日本語の説明は Terraform コメントに記載する。
 
@@ -513,9 +516,10 @@ flowchart LR
 
 | チェック ID | 対象 | 検出内容 | 除外理由（dev 環境） | 本番相当環境での対応 |
 | :--- | :--- | :--- | :--- | :--- |
-| AWS-0132 | `storage`・`analytics` の S3 暗号化設定 | CMK による暗号化を未使用 | カスタム KMS CMK の作成禁止（FinOps 方針）。SSE-S3 で保存時暗号化は担保 | 要件に応じて AWS 管理キーまたは CMK を検討 |
+| AWS-0132 | `storage`・`analytics`・`audit_log` の S3 暗号化設定 | CMK による暗号化を未使用 | カスタム KMS CMK の作成禁止（FinOps 方針）。SSE-S3 で保存時暗号化は担保 | 要件に応じて AWS 管理キーまたは CMK を検討 |
 | AWS-0095 | `monitoring` の SNS トピック | トピック非暗号化 | AWS Budgets からの発行を受け付けるため | Guardrail アラート用トピックを分離し AWS 管理キー（`alias/aws/sns`）で暗号化（10 章参照） |
-| AWS-0090 | `storage`・`analytics` の S3 バケット | バージョニング無効 | 模擬データのみで保持期間も短く、版管理の保存費用を回避 | `enable_versioning = true`。raw 層は S3 Object Lock を検討 |
+| AWS-0015 | `audit_log` の CloudTrail 証跡 | CMK による暗号化を未使用 | カスタム KMS CMK の作成禁止（FinOps 方針）。ログは SSE-S3 で暗号化し、ログファイルの検証で改ざんを検知 | 要件に応じて CMK を検討 |
+| AWS-0090 | `storage`・`analytics`・`audit_log` の S3 バケット | バージョニング無効 | 模擬データのみで保持期間も短く、版管理の保存費用を回避。監査イベントの上書きは条件付き書き込みの強制で防止 | `enable_versioning = true`。raw 層は S3 Object Lock を検討 |
 | AWS-0024 | `chat_history` の DynamoDB テーブル | PITR 無効 | 会話履歴は 30 日で削除される検証データのため | `enable_pitr = true` |
 | AWS-0178 | `network` の VPC | フローログ未設定 | ログの取込・保存費用を回避 | フローログを有効化（保存先・保持期間を設計） |
 
@@ -546,6 +550,7 @@ flowchart LR
 | S3・Glue Data Catalog | 保存量・リクエスト従量 | 模擬データ規模ではごく少額 |
 | Athena | スキャン量従量 | スキャン上限とパーティション射影により少額 |
 | Bedrock（モデル・Guardrails） | トークン・テキスト単位の従量 | 少量の手動検証のみ。スロットリングで急増を抑止 |
+| CloudTrail（データイベント、AWS 未反映） | イベント数従量（10 万件あたり $0.10）＋ログの S3 書き込み | 月額 $0.05 未満の見込み。管理イベントは既存の証跡を参照し、2 本目としての課金を避ける |
 | Cognito | 月間アクティブユーザー従量 | 検証用の少数ユーザーのみ |
 | CloudWatch Logs | 取込量・保存量 | 3 日保持のため少額 |
 | AWS Budgets | 少数の予算アラートは無料の範囲内（最新条件は公式ページで確認） | なし |
@@ -562,6 +567,10 @@ flowchart LR
 2. `terraform init` → `terraform plan` を実行し、変更内容と費用影響を確認する。
 3. 変更内容の承認後に `terraform apply` を実行する。
 4. 検証 Lambda を有効化する場合は、`validator_layer_arns` に arm64 版 AWS SDK for pandas マネージドレイヤーの ARN を設定する（未設定の間は S3 イベント通知を作成しない）。
+5. アカウント内の既存の CloudTrail 証跡を確認し、管理イベントを記録する証跡がある場合は、その配信先バケット名を `existing_management_trail_bucket` に設定する（未設定のまま適用すると管理イベントが二重に記録され、課金対象となる）。
+   ```powershell
+   aws cloudtrail describe-trails --query "trailList[].[Name,S3BucketName,IsMultiRegionTrail]" --output table
+   ```
 
 ### 9.2 デモ・実機検証時の運用
 
@@ -663,5 +672,5 @@ flowchart LR
 | リモートバックエンド・OIDC | S3 バックエンド（state ロック付き）へ移行し、GitHub OIDC による plan の自動実行を導入する |
 | SNS トピックの分割 | Guardrail アラートを AWS 管理キーで暗号化したトピックへ分離し、AWS-0095 の除外範囲を費用通知のみに縮小する |
 | 本番相当環境 | S3 バージョニング・Object Lock、DynamoDB PITR、VPC フローログ、Cognito・DynamoDB の削除保護を有効化した環境を追加する |
-| 生成 AI 監査ログ（Phase 10・会話 API の記録処理のみ実装済み、AWS 未反映） | 会話 API の利用者・照会ツール・遮断理由を、本文を含まない監査イベントとして S3 に記録し、CloudTrail で会話 API を経由しない直接アクセスを検知する。詳細は [Phase 10 設計](design/specs/2026-12-22-phase10-ai-audit-log-design.md) を参照 |
+| 生成 AI 監査ログ（Phase 10・会話 API の記録処理と Terraform 定義は実装済み、AWS 未反映） | 会話 API の利用者・照会ツール・遮断理由を、本文を含まない監査イベントとして S3 に記録し、CloudTrail で会話 API を経由しない直接アクセスを検知する。詳細は [Phase 10 設計](design/specs/2026-12-22-phase10-ai-audit-log-design.md) を参照 |
 | Guardrail の評価運用 | 誤遮断事例を評価セットとして蓄積し、定義変更時に自動で回帰確認する |

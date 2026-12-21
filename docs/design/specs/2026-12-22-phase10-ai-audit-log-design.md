@@ -4,7 +4,7 @@
 | :--- | :--- |
 | 対象ブランチ | `feat/phase10-ai-audit-log` |
 | 作成日 | 2026-12-22 |
-| 状態 | 承認済み（10A 実装済み、10B〜10D 未着手） |
+| 状態 | 承認済み（10A・10B 実装済み・AWS 未反映、10C・10D 未着手） |
 
 ## 1. 目的
 
@@ -123,14 +123,14 @@ sequenceDiagram
 | `session_id` | string | | ○ | 形式検証を通過したセッション ID（不正な場合は null） |
 | `outcome` | string | | ○ | 下表の結果区分 |
 | `http_status` | int | | ○ | 応答ステータス |
-| `latency_ms` | int | | ○ | 受信から完了までの処理時間 |
+| `latency_ms` | bigint | | ○ | 受信から完了までの処理時間 |
 | `message_length` | int | | ○ | 入力の文字数（本文は記録しない） |
 | `input_masked` / `output_masked` | boolean | | ○ | Guardrail によるマスキングの有無 |
 | `blocked_categories` | array&lt;string&gt; | | ○ | 遮断の検知種別（検知した値は記録しない） |
 | `input_guardrail` / `output_guardrail` | string | | ○ | 適用した Guardrail の `ID:バージョン`（未適用時は null） |
 | `model_id` | string | | ○ | 推論プロファイル ID（モデル未呼び出し時は null） |
 | `converse_request_ids` | array&lt;string&gt; | | ○ | Converse の AWS リクエスト ID（CloudTrail との突合用） |
-| `input_tokens` / `output_tokens` | int | | ○ | 1 リクエスト内の Converse の合計 |
+| `input_tokens` / `output_tokens` | bigint | | ○ | 1 リクエスト内の Converse の合計 |
 | `tool_calls` | array&lt;struct&gt; | | ○ | `name`、`arguments`、`status`（succeeded / rejected / failed / timed_out）、`row_count`、`query_execution_ids` |
 
 **結果区分（`outcome`）**
@@ -153,7 +153,7 @@ sequenceDiagram
 | 項目 | 設計 |
 | :--- | :--- |
 | 名称 | `fin-bedrock-audit-dev-audit-logs-<AWS_ACCOUNT_ID>` |
-| キー | `chat_events/dt=YYYY-MM-DD/<request_id>_<received\|completed>.json`（`dt` は受信日時の JST 日付。完了イベントも受信時と同じ `dt` を使用。`request_id` は URL エンコードし、区切り文字の混入を防ぐ）、`cloudtrail/AWSLogs/...` |
+| キー | `chat_events/dt=YYYY-MM-DD/<request_id>_<received\|completed>.json`（`dt` は受信日時の JST 日付。完了イベントも受信時と同じ `dt` を使用。`request_id` は URL エンコードし、区切り文字の混入を防ぐ）、`cloudtrail/AWSLogs/...`、`athena-results/`（監査専用ワークグループの出力） |
 | 共通設定 | 既存バケットと同じ（パブリックアクセス 4 項目遮断、SSE-S3、バケット所有者強制、TLS 強制） |
 | 保持期間 | dev は 30 日（変数 `audit_log_retention_days`）。本番は社内規程に基づき年単位で設定する |
 | 会話 API の権限 | `chat_events/*` への `s3:PutObject` のみ。読み取り・削除は付与しない |
@@ -171,9 +171,10 @@ dev 環境では管理者による削除を技術的には防止できない。�
 | 会話履歴テーブル | データイベント | 会話 API を経由しない履歴の参照 |
 | 監査ログバケットの `chat_events/` | データイベント | 監査イベントの参照・削除 |
 
-- 証跡は 1 本とし、全リージョンを対象にする（IAM などグローバルサービスの変更を記録するため）。ログファイルの検証を有効化する。
+- 本システムで作成する証跡は 1 本とし、ログファイルの検証を有効化する。管理イベントを記録する場合は全リージョンを対象にする（IAM などグローバルサービスの変更を記録するため）。データイベントのみの場合は、対象リソースが東京リージョンにのみ存在するため単一リージョンとする。
 - `cloudtrail/` プレフィックスはデータイベントの対象外とし、証跡の配信自体が新たなイベントを生む循環を避ける。
-- 管理イベントは最初の 1 本目の証跡のみ無料のため、apply 前に既存の証跡の有無を確認する。既存の証跡がある場合は、本証跡をデータイベントのみに限定し、管理イベントは既存の証跡を参照する。
+- 管理イベントは最初の 1 本目の証跡のみ無料のため、apply 前に既存の証跡の有無を確認する。既存の証跡がある場合は、本証跡をデータイベントのみに限定し、管理イベントは既存の証跡を参照する（変数 `existing_management_trail_bucket` に配信先バケット名を指定する）。
+- **確認結果（2026-12-22）**：対象アカウントには、全リージョンの管理イベントを記録する証跡が既に存在した。このため dev 環境では本証跡をデータイベントのみとする。既存の証跡は Terraform の管理対象外で、ログファイルの検証は無効である。
 - 配信はリアルタイムではない。本設計は日次の事後確認を目的とする。
 
 ### 5.6 分析（Glue・dbt）
@@ -181,13 +182,15 @@ dev 環境では管理者による削除を技術的には防止できない。�
 | 種別 | 名称 | 粒度・内容 |
 | :--- | :--- | :--- |
 | Glue テーブル | `chat_audit_events` | JSON、パーティション `dt`（既存テーブルと同じパーティション射影） |
-| Glue テーブル | `cloudtrail_events` | CloudTrail の JSON、リージョン・日付のパーティション射影 |
+| Glue テーブル | `cloudtrail_data_events` | CloudTrail の JSON（本システムの証跡）、リージョン・日付のパーティション射影 |
+| Glue テーブル | `cloudtrail_management_events` | 同上。管理イベントの配信先（既存の証跡がある場合はそのバケット）を参照する。両テーブルの参照先が同じ場合があるため、利用側で `eventcategory` を条件に指定する |
 | staging | `stg_chat_audit_events`、`stg_cloudtrail_events` | 型変換、日時の JST 変換、必要な列の抽出 |
 | mart | `mart_ai_audit_requests` | リクエスト単位。受信・完了を結合し、完了がなければ `is_incomplete` を真とする（Q1〜Q3・Q5） |
 | mart | `mart_ai_usage_daily` | 日付 × 利用者。要求数、遮断数、遮断率、ツール別の照会回数、トークン数 |
 | mart | `mart_direct_access_events` | 会話 API・検証 Lambda のロール以外による、モデル・機密データ・監査ログへの操作（Q4） |
 
 - 監査用 mart は既存の `<prefix>_marts` と分離した `<prefix>_audit_marts` に作成する。会話 API のロールには権限を付与しない。
+- 監査ログの照会と監査用 mart の構築には、専用の Athena ワークグループ（`<prefix>-audit-workgroup`）を使用し、出力先を監査ログバケットの `athena-results/` とする。既存ワークグループは出力先を強制しており、照会結果と dbt のテーブルデータがいずれも `query-results/` に保存される。会話 API のロールは同プレフィックスを読み取れるため、共用すると Glue の権限を分けても S3 上のデータを参照できてしまう。
 - dbt による Athena の照会結果の書き込みや `terraform` の操作など、正当な管理操作も `mart_direct_access_events` に現れる。不正の確定ではなく確認対象の一覧と位置付け、説明文に明記する。
 - ローカル（DuckDB）では模擬イベントを生成して同じモデルを検証する。模擬データには遮断、未完了、直接アクセスの事例を含める。
 - データテスト：`request_id` の一意性、`outcome`・`event_type` の `accepted_values`、「受信件数 = 完了件数 + 未完了件数」の突合、受信のない完了イベントが 0 件であること。
@@ -225,9 +228,9 @@ where r.partition_date = date '2026-12-21'
 | 項目 | 見積もり（月額） |
 | :--- | :--- |
 | 監査イベント（1 リクエスト 2 件の PUT、数 KB） | $0.01 未満 |
-| CloudTrail 管理イベント（1 本目の証跡） | 無料 |
+| CloudTrail 管理イベント（既存の証跡を参照し、重複して記録しない） | 追加費用なし |
 | CloudTrail データイベント（10 万件あたり $0.10） | $0.01 未満 |
-| CloudTrail のログ・ダイジェストの S3 書き込みと保存 | $0.1〜0.2 程度（概算。利用がない時間もダイジェストが配信される） |
+| CloudTrail のログ・ダイジェストの S3 書き込みと保存 | $0.05 未満（単一リージョン・データイベントのみの概算。利用がない時間もダイジェストが配信される）。本証跡で全リージョンの管理イベントも記録する場合は $0.1〜0.2 程度 |
 | Athena（監査用 mart の構築・照会） | $0.01 未満 |
 
 月額上限 $1.00 の範囲内を見込む。CloudTrail は変数 `enable_cloudtrail` で無効化できるようにする。S3・Athena の単価は apply 前に公式の料金ページで再確認する。
@@ -266,7 +269,9 @@ where r.partition_date = date '2026-12-21'
 - 遮断後のアラート通知で想定外の例外が発生した要求は `error` となる。遮断の集計では `blocked_categories` も併用する。
 - 遮断された要求は、本文を復元できない（個人情報保護を優先した意図的な制約）。
 - 1 リクエスト 2 オブジェクトのため、要求数が大幅に増えると小さなファイルが増加する。その場合は Firehose による集約、または日次の Parquet 変換を検討する。
-- Trivy で CloudTrail の CMK 暗号化・CloudWatch Logs 連携などが検出される可能性がある。除外する場合は基本設計書 7.2 節の規則に従い、理由を併記する。
+- 管理イベントを既存の証跡で記録する場合、そのログの改ざん検知（ログファイルの検証）と保持期間は既存の証跡の設定に依存する。本システムの保証範囲は、本証跡が記録するデータイベントに限る。
+- データイベントの対象は `chat_events/` のみで、監査用 mart と照会結果を保存する `athena-results/` への直接アクセスは記録されない。10C で監査用 mart を追加する際に、対象への追加を検討する。
+- Trivy で検出される CloudTrail の CMK 暗号化は、基本設計書 7.2 節の規則に従い理由を併記して除外する。
 
 ## 10. 参考資料
 

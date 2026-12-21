@@ -75,3 +75,21 @@ variable "force_destroy_buckets" {
   type        = bool
   default     = true
 }
+
+variable "audit_log_retention_days" {
+  description = "監査ログ（監査イベント・CloudTrail ログ）の保持日数"
+  type        = number
+  default     = 30
+}
+
+variable "enable_cloudtrail" {
+  description = "raw・quarantine・会話履歴・監査イベントへの直接アクセスを記録する CloudTrail 証跡を作成するフラグ"
+  type        = bool
+  default     = true
+}
+
+variable "existing_management_trail_bucket" {
+  description = "管理イベントを記録する既存の CloudTrail 証跡の配信先バケット名（アカウントに既存の証跡がある場合は、管理イベントの重複課金を避けるため terraform.tfvars で必ず指定する）"
+  type        = string
+  default     = ""
+}

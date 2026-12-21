@@ -37,6 +37,7 @@ fin-bedrock-audit-platform/
 │   │   ├── storage/             # S3 3層バケット（raw / processed / quarantine）
 │   │   ├── analytics/           # Glue Data Catalog・Athena Workgroup
 │   │   ├── chat_history/        # マルチユーザー会話履歴用 DynamoDB テーブル
+│   │   ├── audit_log/           # 監査ログバケット・CloudTrail・監査専用 Athena Workgroup
 │   │   ├── compute/             # VPC 内 Lambda（検証・会話 API）・最小権限 IAM Role
 │   │   ├── auth/                # Cognito ユーザープール・アプリクライアント
 │   │   ├── api/                 # API Gateway HTTP API・JWT オーソライザー
@@ -132,10 +133,10 @@ fin-bedrock-audit-platform/
   - 検証結果：Phase 8 と同様に、検証用の `sub` クレームを付与した API Gateway 形式のイベントで会話 API Lambda を直接呼び出した。日次集計・要確認取引一覧・隔離理由別件数・口座リスクスコア上位（配点の内訳付き）・要確認件数の予測・未取込日（2026-12-20）の 6 種の質問すべてが 200 で応答し、安全フィルターによる遮断（Nova Lite で発生した要確認取引一覧・口座リスクスコア上位一覧の遮断）と `<response>` タグの残存は発生しなかった。回答の数値は Athena 上の marts（日次集計、2026-12-07 のスコア上位 5 口座、隔離理由別件数、2026-12-07 の予測値 55.57 件・異常判定・high 区分 3 口座）と一致し、口座 ID は伏字化されていた。未取込日は「データが存在しない」旨で回答された。Lambda の実行時間は 1 回あたり約 8〜17 秒で、処理期限（27 秒）内に収まった。
   - 既知の制約：(1) 隔離理由別件数の回答で、理由ごとの件数の合計（12 件）を隔離件数として説明する場合がある（1 取引が複数の理由に該当するため、実際の隔離取引は 10 件）。(2) 要確認取引一覧の回答で、ツール結果に含まれない基準（例：「40 万円以上」）を補足として記述する場合がある。いずれも数値そのものはツール結果と一致しており、表現上の問題としてシステムプロンプトの改善候補とする。
 
-### Phase 10（追加）｜`feat/phase10-ai-audit-log` `[10A 実装済み・未検証]`
+### Phase 10（追加）｜`feat/phase10-ai-audit-log` `[10A・10B 実装済み・AWS 未反映]`
 設計は [`docs/design/specs/2026-12-22-phase10-ai-audit-log-design.md`](design/specs/2026-12-22-phase10-ai-audit-log-design.md) を参照。
 - [x] **10A**：会話 API が受信時・完了時に、本文を含まない監査イベントを S3 へ記録する処理（`src/chat_api/audit.py`）と単体テストを実装した。記録できない場合は回答を返さない（フェイルクローズ）。dev 環境へは未反映
-- [ ] **10B**：監査ログバケット、CloudTrail、Glue テーブル、IAM、環境変数 `AUDIT_LOG_BUCKET` の Terraform 定義（`plan` まで）
+- [x] **10B**：監査ログバケット、CloudTrail、Glue テーブル、監査専用 Athena Workgroup、IAM、環境変数 `AUDIT_LOG_BUCKET` を Terraform で定義した（`infra/modules/audit_log/`）。`terraform plan` は追加 13・変更 3・削除 0 で、apply は未実施
 - [ ] **10C**：模擬監査イベントの生成、dbt モデル・テスト
 - [ ] **10D**：dev 環境への apply と受け入れ条件の検証、関連文書の更新
 
@@ -150,10 +151,12 @@ Phase 1〜8 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A�
 3. 開発完了時に、`AGENTS.md` の「開発期間中の暫定例外」（`feat/*` ブランチへの確認なしプッシュ）を利用者が削除する。
 4. 改善候補（リモートバックエンド・GitHub OIDC、SNS トピックの分割、本番相当環境の追加）は `docs/basic_design.md` 10.2 節を参照。
 5. 次フェーズの改善候補として、Phase 9B で確認した回答表現の問題に対応する。システムプロンプトに「1 取引が複数の隔離理由に該当する場合があるため、理由別件数の合計を隔離件数として説明しない」「ツール結果に含まれない数値基準を補足しない」旨の指示を追加し、単体テストと dev 環境での再検証を行う。完了条件は、隔離理由別件数・要確認取引一覧を問う評価用の質問（各 5 件程度。質問文と期待する回答の要点を `docs/` 配下に記録する）で、理由別件数の合計を隔離件数とする説明と、ツール結果に含まれない数値基準の補足がいずれも 0 件であることとする。
-6. Phase 10B（監査ログ基盤の Terraform 定義）に着手する。
+6. Phase 10C（模擬監査イベントの生成、dbt モデル・テスト）に着手する。
 
 - **申し送り事項**：
-  - 【監査イベント（Phase 10A）】会話 API Lambda は環境変数 `AUDIT_LOG_BUCKET` と、当該バケットの `chat_events/*` への `s3:PutObject` を必須とする。10B の Terraform 定義が揃うまで apply しないこと（10A のコードのみを反映すると、会話 API は全要求で `500` となる）。10D では、Lambda ランタイム同梱の boto3 が `PutObject` の `IfNoneMatch` に対応していること、および書き込みのタイムアウト（接続 0.5 秒・読取 1 秒）で不要な `500` が発生しないことを確認する。Lambda を直接呼び出して検証する場合は、`requestContext.requestId` を毎回変えるか省略すること（同一日に同じ値を再使用すると、上書き防止により `500` となる）。
+  - 【監査イベント（Phase 10A）】会話 API Lambda は環境変数 `AUDIT_LOG_BUCKET` と、当該バケットの `chat_events/*` への `s3:PutObject` を必須とする。10A と 10B は必ず同時に apply すること（コードのみを反映すると、会話 API は全要求で `500` となる）。10D では、Lambda ランタイム同梱の boto3 が `PutObject` の `IfNoneMatch` に対応していること、および書き込みのタイムアウト（接続 0.5 秒・読取 1 秒）で不要な `500` が発生しないことを確認する。Lambda を直接呼び出して検証する場合は、`requestContext.requestId` を毎回変えるか省略すること（同一日に同じ値を再使用すると、上書き防止により `500` となる）。
+  - 【監査ログ基盤（Phase 10B）】対象アカウントには管理イベントを記録する証跡が既にあるため、apply 前に `terraform.tfvars` の `existing_management_trail_bucket` へ配信先バケット名を設定する（未設定の場合、管理イベントが二重に課金される）。Glue テーブル `cloudtrail_management_events` は、既存の証跡に S3 キープレフィックスがなく、組織の証跡でもないことを前提とする（2026-12-22 に確認済み。前提が崩れると照会結果が 0 件となる）。10D では、会話 API のロールで監査イベントの読み取り・上書き・削除が拒否されることを実機で確認する。10C では、データイベントの対象へ `athena-results/` を追加するか判断する。監査用 mart を Athena で構築する際は、会話 API から読み取れないよう監査専用 Workgroup（`fin-bedrock-audit-dev-audit-workgroup`）を使用する。
+  - 【dbt-athena の実際の出力先】既存 Workgroup は出力先を強制しているため、marts のテーブルデータは `dbt/` ではなく `query-results/tables/` に保存されている（2026-12-22 に Glue テーブルの参照先で確認）。このため保持期間は設計値の 30 日ではなく 7 日となる。`basic_design.md` の `dbt/` に関する記載とは一致していないため、別途是正する。
   - 【口座リスクスコア・予測（Phase 8）】配点・閾値は `dbt_project.yml` の vars（`risk_*`）で管理する。スコア・予測は要確認の優先順位付けの参考値であり、不正の確定ではない（ツール説明・システムプロンプト・dbt 説明に明記）。z スコア・予測は「当該口座（予測は全体）に取込のあった直前の日」を単位とするため、取込のない日は考慮されない。
   - 【複数日データの配置（Phase 8）】検証 Lambda は出力済みファイルが存在する場合に再処理しない（冪等性）ため、dev 環境の既存 2026-12-08 分は変更せず、複数日データは 2026-11-09〜2026-12-07 の 29 日分として配置する。raw / processed / quarantine のライフサイクル（30 日）により、配置日から 30 日後に自動削除される。
   - 【照会対象テーブルの追加時】`src/chat_api/tools.py` の固定 SQL で参照する marts テーブルを追加する場合は、compute モジュールの `athena_table_names` にも追加すること（未追加の場合は実行時に AccessDenied となり、テストでは検知されない）。

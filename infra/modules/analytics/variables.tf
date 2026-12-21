@@ -32,7 +32,7 @@ variable "quarantine_prefix" {
 variable "dbt_layer_names" {
   description = "dbt-athena が出力先として使用する層名の一覧（層ごとに Glue データベース <project>_<env>_<層名> を作成）"
   type        = list(string)
-  default     = ["staging", "marts"]
+  default     = ["staging", "marts", "audit_marts"]
 
   validation {
     condition     = length(var.dbt_layer_names) > 0 && alltrue([for name in var.dbt_layer_names : can(regex("^[a-z][a-z0-9_]*$", name))])

@@ -80,7 +80,7 @@ _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 # 「Converse 最悪所要時間 + 出力側 Guardrail・保存の確保時間」が残っていることを確認し、
 # 不足する場合は照会を打ち切って日本語の案内文を回答とする（chat_api.assistant）
 # Interface Endpoint 無効時（デモ時以外）は接続タイムアウト 2 秒で即座に 503 を返却する
-# Lambda の残り時間から差し引く安全余裕（応答の直列化・ネットワーク転送分）
+# Lambda の残り時間から差し引く安全余裕（完了イベントの記録 最大 1.5 秒 + 応答の直列化）
 LAMBDA_SAFETY_MARGIN_SECONDS = 2.0
 _GUARDRAIL_CLIENT_CONFIG = Config(
     connect_timeout=2,

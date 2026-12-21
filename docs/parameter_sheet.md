@@ -36,6 +36,9 @@
 | `monthly_budget_limit_usd` | `string` | `"1.00"` | `"1.00"` | dev 環境の月額予算アラート上限（USD） |
 | `alert_email_addresses` | `list(string)` | `[]` | `[]` | 予算超過・異常通知を受け取るメールアドレス一覧（未指定時は SNS トピックのみ） |
 | `force_destroy_buckets` | `bool` | `true` | `true` | dev 環境で terraform destroy 時に S3 バケット内オブジェクトを自動削除するフラグ |
+| `audit_log_retention_days` | `number` | `30` | `30` | 監査ログ（監査イベント・CloudTrail ログ）の保持日数 |
+| `enable_cloudtrail` | `bool` | `true` | `true` | raw・quarantine・会話履歴・監査イベントへの直接アクセスを記録する CloudTrail 証跡を作成するフラグ |
+| `existing_management_trail_bucket` | `string` | `""` | `""` | 管理イベントを記録する既存の CloudTrail 証跡の配信先バケット名（アカウントに既存の証跡がある場合は、管理イベントの重複課金を避けるため terraform.tfvars で必ず指定する） |
 ### 1.1 運用時に変更する変数
 
 | 変数名 | 通常時 | 変更する場面 | 注意事項 |
@@ -43,6 +46,7 @@
 | `enable_private_endpoints` | `false` | 会話 API のデモ・実機検証時のみ `true` | 時間課金（3 サービス × 1 AZ で約 $0.042／時）のため検証後は直ちに `false` で apply する。作成直後 1〜2 分は接続タイムアウトとなる場合がある |
 | `bedrock_model_id` | `"jp.anthropic.claude-haiku-4-5-20251001-v1:0"` | Claude Haiku 5.5 が利用可能になった場合に `"jp.anthropic.claude-haiku-5-5"` | 許可モデルは bedrock モジュールの validation で限定。IAM の修正は不要 |
 | `validator_layer_arns` | `[]` | 検証 Lambda を実機で動かす場合 | 東京リージョン arm64 版 AWS SDK for pandas マネージドレイヤーの ARN（`arn:aws:lambda:ap-northeast-1:<AWS_ACCOUNT_ID>:layer:AWSSDKPandas-Python312-Arm64:<バージョン>` 形式）を AWS 公式ドキュメントから転記する。未指定の間は S3 イベント通知を作成しない |
+| `existing_management_trail_bucket` | `""` | アカウントに管理イベントを記録する証跡が既にある場合は、その配信先バケット名 | 未指定のまま適用すると管理イベントが二重に記録され、2 本目として課金される。バケット名はアカウント ID を含むことがあるためコミットしない |
 | `alert_email_addresses` | `[]` | アラートをメールで受信する場合 | 実在のメールアドレスはリポジトリにコミットしない。購読は受信者の確認操作で有効になる |
 | `force_destroy_buckets` | `true` | 削除時にデータを保護したい場合は `false` | `false` の場合、オブジェクトが残るバケットの削除に失敗する（[削除手順](basic_design.md#95-削除terraform-destroy手順) を参照） |
 
@@ -120,7 +124,7 @@
 | `partition_projection_start_date` | `string` | `"2024-01-01"` | 既定値 | dt パーティション射影の開始日（yyyy-MM-dd 形式、終了日は UTC 基準の翌日） ※入力値検証あり |
 | `bytes_scanned_cutoff_per_query` | `number` | `104857600` | 既定値 | Athena の 1 クエリあたりスキャン量上限（バイト、既定値 100 MiB・AWS 仕様上の下限は 10 MB） ※入力値検証あり |
 | `query_results_expiration_days` | `number` | `7` | 既定値 | Athena クエリ結果を自動削除するまでの保持日数 ※入力値検証あり |
-| `dbt_layer_names` | `list(string)` | `["staging", "marts"]` | 既定値 | dbt-athena が出力先として使用する層名の一覧（層ごとに Glue データベース `<project>_<env>_<層名>` を作成） ※入力値検証あり |
+| `dbt_layer_names` | `list(string)` | `["staging", "marts", "audit_marts"]` | 既定値 | dbt-athena が出力先として使用する層名の一覧（層ごとに Glue データベース `<project>_<env>_<層名>` を作成） ※入力値検証あり |
 | `dbt_data_expiration_days` | `number` | `30` | 既定値 | dbt-athena が作成するテーブルデータ（クエリ結果バケットの `dbt/` プレフィックス）を自動削除するまでの保持日数 ※入力値検証あり |
 | `force_destroy` | `bool` | `false` | `true`（`force_destroy_buckets`） | terraform destroy 時にクエリ結果バケット内オブジェクトおよび Workgroup 内の保存済みクエリを強制削除するフラグ |
 | `tags` | `map(string)` | `{}` | 既定値 | 全分析リソースへ付与する追加共通タグ |
@@ -195,6 +199,9 @@
 | `athena_table_names` | `list(string)` | `["mart_daily_compliance_summary", "mart_transaction_risk_flags", "mart_quarantine_reason_summary", "mart_account_risk_scores", "mart_daily_risk_forecast"]` | 既定値 | 会話 API の照会ツールが参照する marts 層のテーブル名一覧（glue:Get* の対象限定） ※入力値検証あり |
 | `athena_results_bucket_arn` | `string` | （必須） | `module.analytics.athena_results_bucket_arn` | Athena クエリ結果・dbt テーブルデータを格納する S3 バケット ARN |
 | `athena_dbt_data_prefix` | `string` | `"dbt/"` | 既定値 | Athena 結果バケット内の dbt テーブルデータのプレフィックス（読み取りのみ許可） |
+| `audit_log_bucket_id` | `string` | （必須） | `module.audit_log.bucket_id` | 会話 API が監査イベントを記録する S3 バケット名（audit_log モジュールの出力を指定） |
+| `audit_log_bucket_arn` | `string` | （必須） | `module.audit_log.bucket_arn` | 会話 API が監査イベントを記録する S3 バケット ARN（s3:PutObject の対象限定） |
+| `audit_chat_events_prefix` | `string` | （必須） | `module.audit_log.chat_events_prefix` | 監査ログバケット内の監査イベントのプレフィックス（書き込みのみ許可） |
 | `athena_query_results_prefix` | `string` | `"query-results/"` | 既定値 | Athena 結果バケット内のクエリ結果のプレフィックス（ワークグループの出力先と一致させる） |
 | `alerts_topic_arn` | `string` | （必須） | `module.monitoring.sns_topic_arn` | コンプライアンス違反検知時の日本語アラート送信先 SNS トピック ARN |
 | `validator_log_group_name` | `string` | （必須） | `module.monitoring.log_group_names[local.validator_log_group_name]` | 検証 Lambda の出力先 CloudWatch Log Group 名（monitoring モジュールで保持期間 3 日として作成済み） |
@@ -218,6 +225,25 @@
 | `throttling_rate_limit` | `number` | `5` | 既定値 | ルート単位の定常リクエストレート上限（リクエスト / 秒） |
 | `cors_allow_origins` | `list(string)` | `[]` | 既定値 | CORS で許可するオリジン一覧（未指定時は CORS 設定なし、ワイルドカード指定は禁止） ※入力値検証あり |
 | `tags` | `map(string)` | `{}` | 既定値 | 全 API リソースへ付与する追加共通タグ |
+
+### 2.10 audit_log（監査ログ・CloudTrail）
+
+| 変数名 | 型 | 既定値 | dev 設定値 | 説明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `project_name` | `string` | （必須） | `"fin-bedrock-audit"`（`project_name`） | 監査ログ用リソースの命名および共通タグに使用するプロジェクト名 |
+| `environment` | `string` | （必須） | `"dev"`（`environment`） | デプロイ先環境名（例: dev, stg, prod） |
+| `retention_days` | `number` | `30` | `30`（`audit_log_retention_days`） | 監査ログ（監査イベント・CloudTrail ログ）を自動削除するまでの保持日数（本番環境では社内規程に基づき年単位で設定する） ※入力値検証あり |
+| `enable_versioning` | `bool` | `false` | 既定値 | 監査ログバケットの S3 バージョニングを有効化するフラグ（dev 環境のニアゼロコスト運用のため既定値は false） |
+| `force_destroy` | `bool` | `false` | `true`（`force_destroy_buckets`） | バケット削除時に監査ログが残存していても強制削除を許可するフラグ（本番環境では false を推奨） |
+| `enable_cloudtrail` | `bool` | `true` | `true`（`enable_cloudtrail`） | 機密データへの直接アクセスを記録する CloudTrail 証跡を作成するフラグ |
+| `existing_management_trail_bucket` | `string` | `""` | `""`（`existing_management_trail_bucket`） | 管理イベントを記録する既存の CloudTrail 証跡の配信先バケット名（指定時は本証跡をデータイベントのみに限定する。空文字の場合は本証跡で管理イベントも記録する） |
+| `sensitive_bucket_arns` | `list(string)` | （必須） | `[module.storage.raw_bucket_arn, module.storage.quarantine_bucket_arn]` | オブジェクト単位のアクセスを CloudTrail で記録する S3 バケット ARN 一覧（マスキング前の備考欄を含む raw・quarantine） ※入力値検証あり |
+| `chat_table_arn` | `string` | （必須） | `module.chat_history.table_arn` | 項目単位のアクセスを CloudTrail で記録する会話履歴 DynamoDB テーブル ARN |
+| `glue_database_name` | `string` | （必須） | `module.analytics.glue_database_name` | 監査イベント・CloudTrail ログの Glue テーブルを作成するデータベース名 |
+| `bytes_scanned_cutoff_per_query` | `number` | `104857600` | `module.analytics.bytes_scanned_cutoff_per_query` | 監査用 Athena ワークグループの 1 クエリあたりスキャン量上限（バイト） ※入力値検証あり |
+| `partition_projection_start_date` | `string` | `"2026-12-01"` | 既定値 | 日付パーティション射影の開始日（yyyy-MM-dd 形式、終了日は UTC 基準の翌日） ※入力値検証あり |
+| `tags` | `map(string)` | `{}` | 既定値 | 全監査ログリソースへ付与する追加共通タグ |
+
 ---
 
 ## 3. 主要リソース名（dev 環境）
@@ -229,6 +255,11 @@
 | S3 バケット（取込元） | `fin-bedrock-audit-dev-raw-<AWS_ACCOUNT_ID>` |
 | S3 バケット（検証済み） | `fin-bedrock-audit-dev-processed-<AWS_ACCOUNT_ID>` |
 | S3 バケット（隔離） | `fin-bedrock-audit-dev-quarantine-<AWS_ACCOUNT_ID>` |
+| S3 バケット（監査ログ）※ | `fin-bedrock-audit-dev-audit-logs-<AWS_ACCOUNT_ID>` |
+| CloudTrail 証跡 ※ | `fin-bedrock-audit-dev-audit-trail` |
+| Athena Workgroup（監査専用）※ | `fin-bedrock-audit-dev-audit-workgroup` |
+| Glue テーブル（監査ログ）※ | `chat_audit_events`、`cloudtrail_data_events`、`cloudtrail_management_events` |
+| Glue データベース（監査用 mart）※ | `fin_bedrock_audit_dev_audit_marts` |
 | S3 バケット（Athena クエリ結果） | `fin-bedrock-audit-dev-athena-results-<AWS_ACCOUNT_ID>` |
 | Glue データベース | `fin_bedrock_audit_dev_lakehouse`（ハイフンをアンダースコアに置換） |
 | Glue テーブル | `transactions`、`quarantine_transactions`、`raw_transactions` |
@@ -244,6 +275,8 @@
 | SNS トピック | `fin-bedrock-audit-dev-alerts` |
 | AWS Budgets | `fin-bedrock-audit-dev-monthly-budget` |
 | CloudWatch Log Group | `/aws/lambda/fin-bedrock-audit-dev-validator`、`/aws/lambda/fin-bedrock-audit-dev-chat-api`、`/aws/apigateway/fin-bedrock-audit-dev-chat-api` |
+
+※ Phase 10 で定義したリソース。dev 環境へは未反映（10D で反映予定）。
 
 全リソースにはプロバイダーの `default_tags` により `Project`・`Environment`・`ManagedBy = Terraform` タグを付与する。
 
@@ -275,6 +308,7 @@ Terraform（compute モジュール）が設定する。値は他モジュール
 | `ALERT_TOPIC_ARN` | `alerts_topic_arn` | 遮断アラートの送信先 SNS トピック ARN |
 | `ATHENA_WORKGROUP` | `athena_workgroup_name` | 照会ツールの実行先 Athena ワークグループ（`fin-bedrock-audit-dev-workgroup`） |
 | `ATHENA_DATABASE` | `athena_database_name` | 照会ツールの参照先 Glue データベース（`fin_bedrock_audit_dev_marts`） |
+| `AUDIT_LOG_BUCKET` | `audit_log_bucket_id` | 監査イベントの記録先バケット（Phase 10、dev 環境へは未反映） |
 
 `ATHENA_WORKGROUP`・`ATHENA_DATABASE` 以外は必須であり、未設定の場合は起動時に例外を送出する。`ATHENA_WORKGROUP`・`ATHENA_DATABASE` はいずれかが未設定の場合、照会ツールを提供せず従来どおりの応答のみを行う。
 

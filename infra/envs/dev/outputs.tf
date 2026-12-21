@@ -102,3 +102,13 @@ output "dbt_database_names" {
   description = "dbt-athena の層名と出力先 Glue データベース名の対応"
   value       = module.analytics.dbt_database_names
 }
+
+output "audit_log_bucket_id" {
+  description = "監査ログ（監査イベント・CloudTrail ログ）用 S3 バケット名"
+  value       = module.audit_log.bucket_id
+}
+
+output "audit_athena_workgroup_name" {
+  description = "監査ログの照会・監査用 mart の構築に使用する Athena ワークグループ名"
+  value       = module.audit_log.athena_workgroup_name
+}

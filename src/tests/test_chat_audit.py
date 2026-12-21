@@ -236,6 +236,20 @@ def test_blocked_input_is_recorded_without_detected_value(aws: Any) -> None:
     assert card not in raw
 
 
+def test_phone_number_is_not_recorded(aws: Any) -> None:
+    phone = "090-1234-5678"
+    bedrock = _bedrock(
+        _converse(text=f"連絡先は {phone} です。"),
+        guard_in=_masked("{PHONE} の取引"),
+        guard_out=_masked("連絡先は {PHONE} です。"),
+    )
+
+    _, _, completed, raw = _run(aws, _chat(f"{phone} の取引"), bedrock)
+
+    assert completed["input_masked"] is True and completed["output_masked"] is True
+    assert phone not in raw
+
+
 def test_blocked_output_is_recorded_with_model_usage(aws: Any) -> None:
     bedrock = _bedrock(_converse(text="機密の応答"), guard_out=_blocked("PASSWORD", "秘密"))
 
@@ -394,6 +408,28 @@ def test_timed_out_query_is_recorded_as_timed_out() -> None:
     executor.execute("tu", "get_risk_forecast", {"date": "2026-12-08"}, timeout_seconds=0)
 
     assert [c.status for c in usage.tool_calls] == ["timed_out"]
+
+
+def test_query_timeout_during_polling_keeps_execution_id() -> None:
+    """照会の開始後に期限を超過した場合は、実行 ID を残して時間超過と記録する。"""
+    from chat_api.audit import ModelUsage
+    from chat_api.tools import AthenaToolExecutor, AthenaToolSettings
+
+    now = [0.0]
+    usage = ModelUsage()
+    executor = AthenaToolExecutor(
+        _athena([], state="RUNNING"),
+        AthenaToolSettings("wg", "db"),
+        sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+        clock=lambda: now[0],
+        tool_calls=usage.tool_calls,
+    )
+    executor.execute("tu", "get_risk_forecast", {"date": "2026-12-08"}, timeout_seconds=8)
+
+    (call,) = usage.tool_calls
+    assert call.status == "timed_out"
+    assert call.query_execution_ids == ["qid-0001"]
+    assert call.row_count is None
 
 
 def test_tool_calls_survive_later_model_failure(aws: Any) -> None:

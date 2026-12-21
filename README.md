@@ -102,7 +102,7 @@ flowchart LR
 fin-bedrock-audit-platform/
 ├── .github/workflows/   # CI 品質ゲート（quality-gate / iac-scan）・日本語 AI 品質レビュー
 ├── infra/
-│   ├── modules/         # network / storage / analytics / chat_history / compute / auth / api / bedrock / monitoring
+│   ├── modules/         # network / storage / analytics / chat_history / audit_log / compute / auth / api / bedrock / monitoring
 │   └── envs/dev/        # 開発環境ルートモジュール（低コスト既定値）
 ├── src/
 │   ├── lambda_validator/  # 取引 CSV の検証・隔離・Parquet 変換

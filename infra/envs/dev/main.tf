@@ -88,6 +88,22 @@ module "auth" {
   enable_password_auth_flow = var.enable_password_auth_flow
 }
 
+# 監査ログ基盤（会話 API の監査イベント・CloudTrail による直接アクセスの記録）
+module "audit_log" {
+  source = "../../modules/audit_log"
+
+  project_name                     = var.project_name
+  environment                      = var.environment
+  retention_days                   = var.audit_log_retention_days
+  force_destroy                    = var.force_destroy_buckets
+  enable_cloudtrail                = var.enable_cloudtrail
+  existing_management_trail_bucket = var.existing_management_trail_bucket
+  sensitive_bucket_arns            = [module.storage.raw_bucket_arn, module.storage.quarantine_bucket_arn]
+  chat_table_arn                   = module.chat_history.table_arn
+  glue_database_name               = module.analytics.glue_database_name
+  bytes_scanned_cutoff_per_query   = module.analytics.bytes_scanned_cutoff_per_query
+}
+
 # コンピュート基盤（VPC 内 Lambda 2 関数・対象 ARN 限定の最小権限 IAM）
 module "compute" {
   source = "../../modules/compute"
@@ -129,6 +145,10 @@ module "compute" {
   athena_workgroup_arn      = module.analytics.athena_workgroup_arn
   athena_database_name      = module.analytics.dbt_database_names["marts"]
   athena_results_bucket_arn = module.analytics.athena_results_bucket_arn
+
+  audit_log_bucket_id      = module.audit_log.bucket_id
+  audit_log_bucket_arn     = module.audit_log.bucket_arn
+  audit_chat_events_prefix = module.audit_log.chat_events_prefix
 
   alerts_topic_arn         = module.monitoring.sns_topic_arn
   validator_log_group_name = module.monitoring.log_group_names[local.validator_log_group_name]
