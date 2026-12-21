@@ -1,10 +1,21 @@
 # 信頼ポリシーの送信元アカウント限定に使用するアカウント ID を動的に取得（ハードコード禁止）
 data "aws_caller_identity" "current" {}
 
+# Glue Data Catalog の ARN 組み立て用（照会ツールの最小権限 IAM）
+data "aws_partition" "current" {}
+
+data "aws_region" "current" {}
+
 locals {
   name_prefix         = "${var.project_name}-${var.environment}"
   validator_func_name = "${local.name_prefix}-validator"
   chat_func_name      = "${local.name_prefix}-chat-api"
+
+  # 会話 API の照会ツールが参照する Glue Data Catalog のリソース（marts 層の固定テーブルのみ）
+  glue_arn_prefix   = "arn:${data.aws_partition.current.partition}:glue:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}"
+  glue_catalog_arn  = "${local.glue_arn_prefix}:catalog"
+  glue_database_arn = "${local.glue_arn_prefix}:database/${var.athena_database_name}"
+  glue_table_arns   = [for t in var.athena_table_names : "${local.glue_arn_prefix}:table/${var.athena_database_name}/${t}"]
 
   common_tags = merge(
     {
@@ -60,7 +71,7 @@ resource "aws_vpc_security_group_egress_rule" "lambda_to_gateway_endpoints" {
   prefix_list_id    = var.gateway_prefix_list_ids[count.index]
 }
 
-# Interface Endpoint（Bedrock Runtime・SNS）宛て HTTPS（VPC CIDR 内に限定）
+# Interface Endpoint（Bedrock Runtime・SNS・Athena）宛て HTTPS（VPC CIDR 内に限定）
 resource "aws_vpc_security_group_egress_rule" "lambda_to_interface_endpoints" {
   security_group_id = aws_security_group.lambda.id
   description       = "HTTPS egress to interface endpoints (Bedrock Runtime, SNS) in VPC"
@@ -311,6 +322,74 @@ data "aws_iam_policy_document" "chat" {
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
     resources = ["${var.chat_log_group_arn}:log-stream:*"]
   }
+
+  # 照会ツール：スキャン量上限付きワークグループでのクエリ実行・結果取得・期限超過時の停止のみ
+  statement {
+    sid    = "RunAuditQueriesOnWorkgroup"
+    effect = "Allow"
+    actions = [
+      "athena:StartQueryExecution",
+      "athena:GetQueryExecution",
+      "athena:GetQueryResults",
+      "athena:StopQueryExecution",
+    ]
+    resources = [var.athena_workgroup_arn]
+  }
+
+  # Athena が呼び出し元の権限で参照するテーブル定義（marts 層の固定テーブルのみ、変更系は不可）
+  statement {
+    sid    = "ReadMartsCatalog"
+    effect = "Allow"
+    actions = [
+      "glue:GetDatabase",
+      "glue:GetTable",
+      "glue:GetPartitions",
+    ]
+    resources = concat([local.glue_catalog_arn, local.glue_database_arn], local.glue_table_arns)
+  }
+
+  # Athena がバケットの所在リージョンを確認するための権限（バケット単位の操作のみ）
+  statement {
+    sid       = "GetAthenaResultsBucketLocation"
+    effect    = "Allow"
+    actions   = ["s3:GetBucketLocation"]
+    resources = [var.athena_results_bucket_arn]
+  }
+
+  # 一覧取得は dbt テーブルデータ・クエリ結果のプレフィックス配下に限定
+  statement {
+    sid       = "ListAthenaResultsPrefixes"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [var.athena_results_bucket_arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["${var.athena_dbt_data_prefix}*", "${var.athena_query_results_prefix}*"]
+    }
+  }
+
+  # dbt-athena が出力した marts テーブルデータの読み取りのみ（書き込み・削除は不可）
+  statement {
+    sid       = "ReadDbtTableData"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${var.athena_results_bucket_arn}/${var.athena_dbt_data_prefix}*"]
+  }
+
+  # Athena のクエリ結果の書き込み・読み取り（ワークグループ設定の出力先プレフィックスのみ）
+  statement {
+    sid    = "ReadWriteQueryResults"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:AbortMultipartUpload",
+      "s3:ListMultipartUploadParts",
+    ]
+    resources = ["${var.athena_results_bucket_arn}/${var.athena_query_results_prefix}*"]
+  }
 }
 
 resource "aws_iam_role_policy" "chat" {
@@ -321,7 +400,7 @@ resource "aws_iam_role_policy" "chat" {
 
 resource "aws_lambda_function" "chat" {
   function_name    = local.chat_func_name
-  description      = "Cognito 認証済み利用者の監査相談に Bedrock（Guardrails 適用）で応答し、会話履歴を利用者単位で保存する"
+  description      = "Cognito 認証済み利用者の監査相談に Bedrock（Guardrails 適用・Athena 照会ツール付き）で応答し、会話履歴を利用者単位で保存する"
   role             = aws_iam_role.chat.arn
   runtime          = var.runtime
   architectures    = [var.architecture]
@@ -352,6 +431,8 @@ resource "aws_lambda_function" "chat" {
       OUTPUT_GUARDRAIL_ID      = var.output_guardrail_id
       OUTPUT_GUARDRAIL_VERSION = var.output_guardrail_version
       ALERT_TOPIC_ARN          = var.alerts_topic_arn
+      ATHENA_WORKGROUP         = var.athena_workgroup_name
+      ATHENA_DATABASE          = var.athena_database_name
     }
   }
 

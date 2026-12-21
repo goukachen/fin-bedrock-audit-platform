@@ -30,7 +30,7 @@ variable "private_subnet_cidrs" {
 }
 
 variable "enable_private_endpoints" {
-  description = "有料の Interface VPC Endpoint（AWS PrivateLink：Bedrock Runtime・SNS）を有効化するフラグ（dev 環境ではコスト最適化のため false を既定値とし、デモ実施時のみ true とする）"
+  description = "有料の Interface VPC Endpoint（AWS PrivateLink：Bedrock Runtime・SNS・Athena）を有効化するフラグ（dev 環境ではコスト最適化のため false を既定値とし、デモ実施時のみ true とする）"
   type        = bool
   default     = false
 }
@@ -38,11 +38,11 @@ variable "enable_private_endpoints" {
 variable "interface_endpoint_services" {
   description = "Interface VPC Endpoint を作成する AWS サービス名の一覧（com.amazonaws.<region>. 以降の部分）"
   type        = list(string)
-  default     = ["bedrock-runtime", "sns"]
+  default     = ["bedrock-runtime", "sns", "athena"]
 
   validation {
-    condition     = alltrue([for s in var.interface_endpoint_services : contains(["bedrock-runtime", "sns"], s)])
-    error_message = "不要な有料エンドポイントの作成を防ぐため、interface_endpoint_services には bedrock-runtime または sns のみ指定できます。"
+    condition     = alltrue([for s in var.interface_endpoint_services : contains(["bedrock-runtime", "sns", "athena"], s)])
+    error_message = "不要な有料エンドポイントの作成を防ぐため、interface_endpoint_services には bedrock-runtime・sns・athena のみ指定できます。"
   }
 }
 

@@ -218,6 +218,53 @@ variable "alerts_topic_arn" {
   type        = string
 }
 
+variable "athena_workgroup_name" {
+  description = "会話 API の照会ツールがクエリを実行する Athena ワークグループ名（スキャン量上限付き）"
+  type        = string
+}
+
+variable "athena_workgroup_arn" {
+  description = "会話 API の照会ツールが使用する Athena ワークグループ ARN（athena:* 操作の対象限定）"
+  type        = string
+}
+
+variable "athena_database_name" {
+  description = "会話 API の照会ツールが参照する dbt marts 層の Glue データベース名"
+  type        = string
+}
+
+variable "athena_table_names" {
+  description = "会話 API の照会ツールが参照する marts 層のテーブル名一覧（glue:Get* の対象限定）"
+  type        = list(string)
+  default = [
+    "mart_daily_compliance_summary",
+    "mart_transaction_risk_flags",
+    "mart_quarantine_reason_summary",
+  ]
+
+  validation {
+    condition     = length(var.athena_table_names) > 0 && alltrue([for t in var.athena_table_names : can(regex("^[a-z][a-z0-9_]*$", t))])
+    error_message = "athena_table_names には英小文字・数字・アンダースコアのみからなるテーブル名を 1 件以上指定してください（ワイルドカード不可）。"
+  }
+}
+
+variable "athena_results_bucket_arn" {
+  description = "Athena クエリ結果・dbt テーブルデータを格納する S3 バケット ARN"
+  type        = string
+}
+
+variable "athena_dbt_data_prefix" {
+  description = "Athena 結果バケット内の dbt テーブルデータのプレフィックス（読み取りのみ許可）"
+  type        = string
+  default     = "dbt/"
+}
+
+variable "athena_query_results_prefix" {
+  description = "Athena 結果バケット内のクエリ結果のプレフィックス（ワークグループの出力先と一致させる）"
+  type        = string
+  default     = "query-results/"
+}
+
 variable "validator_log_group_name" {
   description = "検証 Lambda の出力先 CloudWatch Log Group 名（monitoring モジュールで保持期間 3 日として作成済み）"
   type        = string
