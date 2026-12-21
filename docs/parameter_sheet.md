@@ -192,7 +192,7 @@
 | `athena_workgroup_name` | `string` | （必須） | `module.analytics.athena_workgroup_name` | 会話 API の照会ツールがクエリを実行する Athena ワークグループ名（スキャン量上限付き） |
 | `athena_workgroup_arn` | `string` | （必須） | `module.analytics.athena_workgroup_arn` | 会話 API の照会ツールが使用する Athena ワークグループ ARN（athena:* 操作の対象限定） |
 | `athena_database_name` | `string` | （必須） | `module.analytics.dbt_database_names["marts"]` | 会話 API の照会ツールが参照する dbt marts 層の Glue データベース名 |
-| `athena_table_names` | `list(string)` | `["mart_daily_compliance_summary", "mart_transaction_risk_flags", "mart_quarantine_reason_summary"]` | 既定値 | 会話 API の照会ツールが参照する marts 層のテーブル名一覧（glue:Get* の対象限定） ※入力値検証あり |
+| `athena_table_names` | `list(string)` | `["mart_daily_compliance_summary", "mart_transaction_risk_flags", "mart_quarantine_reason_summary", "mart_account_risk_scores", "mart_daily_risk_forecast"]` | 既定値 | 会話 API の照会ツールが参照する marts 層のテーブル名一覧（glue:Get* の対象限定） ※入力値検証あり |
 | `athena_results_bucket_arn` | `string` | （必須） | `module.analytics.athena_results_bucket_arn` | Athena クエリ結果・dbt テーブルデータを格納する S3 バケット ARN |
 | `athena_dbt_data_prefix` | `string` | `"dbt/"` | 既定値 | Athena 結果バケット内の dbt テーブルデータのプレフィックス（読み取りのみ許可） |
 | `athena_query_results_prefix` | `string` | `"query-results/"` | 既定値 | Athena 結果バケット内のクエリ結果のプレフィックス（ワークグループの出力先と一致させる） |
@@ -301,6 +301,9 @@ Terraform（compute モジュール）が設定する。値は他モジュール
 | tool use の往復上限（`MAX_TOOL_ROUNDS`） | 3 回 | 超過時は案内文を回答とする |
 | 1 応答あたりのツール実行上限（`MAX_TOOL_CALLS_PER_ROUND`） | 3 件 | 超過分はエラー結果を返す |
 | 要確認取引の取得件数（`limit`） | 1〜20（既定 10） | 範囲外はエラー結果 |
+| 口座リスクスコアの取得件数（`MAX_RISK_RANKING_LIMIT` / `DEFAULT_RISK_RANKING_LIMIT`） | 1〜20（既定 10） | 範囲外はエラー結果 |
+| 口座リスクスコアの最低区分（`min_level`） | `high` / `medium` / `low`（既定 `medium`） | `RISK_LEVEL_FILTERS` の固定値のみを照会条件に埋め込む |
+| 要確認件数予測の返却日数（`FORECAST_WINDOW_DAYS`） | 7 取込日 | 指定日を最終日とする直近の取込日を昇順で返却 |
 | 結果取得の最大行数（`MAX_RESULT_ROWS`） | 50 行 | 超過時は `truncated: true` |
 | 照会 1 回の最大待機時間（`MAX_QUERY_SECONDS`） | 8 秒 | 残り時間がより短い場合は短縮 |
 | Athena API の最悪所要時間（`ATHENA_CALL_WORST_CASE_SECONDS`） | 2 秒（接続 1 秒＋読取 1 秒、再試行なし） | 期限内に収まる場合のみ各呼び出しを開始する |
@@ -328,6 +331,16 @@ HTTP の待機時間は 35 秒（会話 API の Lambda タイムアウト 29 秒
 | `late_night_start_hour_jst` | `0` | 深夜帯の開始時刻（JST、以上） |
 | `late_night_end_hour_jst` | `5` | 深夜帯の終了時刻（JST、未満）。開始 > 終了の場合は日付をまたぐ範囲として扱う |
 | `frequent_tx_threshold_per_day` | `3` | 同一口座の 1 日あたり取引件数がこの値以上で頻回取引とする |
+| `risk_points_high_value` | `20` | 口座リスクスコア：当日に高額取引が 1 件以上ある場合の配点 |
+| `risk_points_late_night` | `15` | 口座リスクスコア：当日に深夜帯取引が 1 件以上ある場合の配点 |
+| `risk_points_frequent_account` | `20` | 口座リスクスコア：当日に頻回取引に該当する場合の配点 |
+| `risk_points_pii_suspected` | `15` | 口座リスクスコア：当日に個人情報混入疑いの取引が 1 件以上ある場合の配点 |
+| `risk_points_amount_deviation_max` | `30` | 口座リスクスコア：金額乖離（z スコア）の最大配点 |
+| `risk_zscore_cap` | `3` | 金額乖離の最大配点とする z スコア（0〜本値を線形換算） |
+| `risk_history_window` | `7` | z スコア・要確認件数予測で参照する直前の取込日数 |
+| `risk_history_min_days` | `3` | z スコア・異常日判定に必要な最小履歴日数 |
+| `risk_level_high_min` | `60` | リスク区分 high の下限点数 |
+| `risk_level_medium_min` | `30` | リスク区分 medium の下限点数（未満は low） |
 
 ### 6.1 dbt 接続・実行設定
 
@@ -347,7 +360,8 @@ HTTP の待機時間は 35 秒（会話 API の Lambda タイムアウト 29 秒
 
 | 引数 | 既定値 | 内容 |
 | :--- | :--- | :--- |
-| `--date` | 本日（JST） | 生成対象日付（`YYYYMMDD`）。ローカルゲートは取引 CSV が無い場合のみ `20261208` で生成する |
+| `--date` | 本日（JST） | 生成対象日付（`YYYYMMDD`）。`--days` が 2 以上の場合は最終日。ローカルゲートは不足している取引 CSV のみ、`20261208`（1 日分）と `20261109`〜`20261207`（`--date 20261207 --days 29`）を生成する |
+| `--days` | `1` | 生成する連続日数（1 以上）。2 以上では正常取引の約 3 割を継続口座 20 口座から割り当て、継続口座のうち 2 口座に最終日と 15 日目の高額取引 4 件（450,000〜500,000 円）を追加する。`1` の出力は従来と同一 |
 | `--output-dir` | `data/mock` | 出力先 |
 | `--num-transactions` | `100` | 取引レコード件数 |
 | `--num-notes` | `30` | 監査メモ件数 |
