@@ -106,3 +106,16 @@
 {% macro athena__timestamptz_to_local(expr, zone) -%}
     cast(format_datetime({{ expr }} at time zone '{{ zone }}', 'yyyy-MM-dd HH:mm:ss.SSS') as timestamp)
 {%- endmacro %}
+
+{# 区切り文字で文字列を分割し配列へ変換する（DuckDB は string_split、Athena は split） #}
+{% macro split_to_array(expr, delimiter) -%}
+    {{ return(adapter.dispatch('split_to_array')(expr, delimiter)) }}
+{%- endmacro %}
+
+{% macro default__split_to_array(expr, delimiter) -%}
+    string_split({{ expr }}, '{{ delimiter | replace("'", "''") }}')
+{%- endmacro %}
+
+{% macro athena__split_to_array(expr, delimiter) -%}
+    split({{ expr }}, '{{ delimiter | replace("'", "''") }}')
+{%- endmacro %}

@@ -87,3 +87,29 @@ models:
         description: 個人情報混入疑いの件数
       - name: flagged_count
         description: いずれかのリスクフラグに該当した要確認取引の件数
+
+  - name: mart_quarantine_reason_summary
+    description: >-
+      取込パーティション日付 × 隔離理由の日次集計（会話 API の照会ツールから参照する）。
+      複数理由に該当する隔離取引は理由ごとに計上するため、理由別件数の合計は隔離件数を上回る場合がある。
+      粒度の一意性は assert_quarantine_reason_summary_unique テスト、
+      隔離取引の計上漏れは assert_quarantine_reason_covers_all テストで検査する。
+    columns:
+      - name: partition_date
+        description: 取込パーティション日付
+        data_tests:
+          - not_null
+      - name: quarantine_reason
+        description: 隔離理由（検証 Lambda が付与した理由を「 / 」区切りで分解した 1 件）
+        data_tests:
+          - not_null
+      - name: quarantined_count
+        description: 当該理由に該当した隔離取引の件数
+        data_tests:
+          - not_null
+          - positive_value
+      - name: quarantined_tx_share
+        description: 当該日の隔離取引件数に占める割合（小数第 4 位まで）
+        data_tests:
+          - not_null
+          - positive_value
