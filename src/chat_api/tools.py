@@ -1,10 +1,12 @@
-"""監査データ照会ツール（Bedrock Converse の tool use から呼び出す固定 3 ツール）。
+"""監査データ照会ツール（Bedrock Converse の tool use から呼び出す固定 5 ツール）。
 
 - モデルには SQL を生成させず、本モジュールで定義した固定のクエリのみを実行する。
 - ツール引数は JSON スキーマに加えてサーバー側で厳格に検証し（日付形式・列挙値・件数上限）、
   値は Athena のパラメーター化クエリ（ExecutionParameters）で渡す。
 - 照会先は dbt の marts 層（集計済みテーブル）に限定し、備考欄（memo）は一切返却しない。
   口座 ID は末尾 3 桁以外の数字を伏字にして返却する。
+- 口座リスクスコア・要確認件数予測は集計値のみを返し、取引単位の明細（取引 ID・取引先名・
+  取引日時）を含めない。
 """
 
 from __future__ import annotations
@@ -26,9 +28,23 @@ LOGGER = logging.getLogger(__name__)
 TOOL_DAILY_SUMMARY = "get_daily_compliance_summary"
 TOOL_FLAGGED_TRANSACTIONS = "list_flagged_transactions"
 TOOL_QUARANTINE_REASONS = "get_quarantine_reason_summary"
+TOOL_ACCOUNT_RISK_RANKING = "get_account_risk_ranking"
+TOOL_RISK_FORECAST = "get_risk_forecast"
 
 MAX_FLAGGED_LIMIT = 20
 DEFAULT_FLAGGED_LIMIT = 10
+MAX_RISK_RANKING_LIMIT = 20
+DEFAULT_RISK_RANKING_LIMIT = 10
+# 抽出する最低リスク区分（列挙値）と、照会条件に用いる risk_level の値の対応。
+# 条件の値は本対応表の固定値からのみ埋め込み、利用者入力を SQL に埋め込まない
+RISK_LEVEL_FILTERS: dict[str, tuple[str, ...]] = {
+    "high": ("high",),
+    "medium": ("high", "medium"),
+    "low": ("high", "medium", "low"),
+}
+DEFAULT_MIN_LEVEL = "medium"
+# 要確認件数予測で返却する直近の取込日数
+FORECAST_WINDOW_DAYS = 7
 # 1 回の Athena 照会に許容する最大待機時間（秒）。実際の待機時間は呼び出し側の残り時間で更に短縮する
 MAX_QUERY_SECONDS = 8.0
 POLL_INTERVAL_SECONDS = 0.3
@@ -137,6 +153,62 @@ TOOL_CONFIG: dict[str, Any] = {
                 },
             }
         },
+        {
+            "toolSpec": {
+                "name": TOOL_ACCOUNT_RISK_RANKING,
+                "description": (
+                    "指定した取込日付の口座リスクスコア（0〜100 点）を高い順に取得する。"
+                    "スコアは高額・深夜帯・頻回・個人情報混入疑いの該当有無と、同一口座の直前の"
+                    "取込日に対する合計金額の乖離による加点の合計で、各配点の内訳を含む。"
+                    "要確認口座の優先順位付けのための指標であり、不正の確定を意味しない。"
+                    "口座 ID は一部伏字で返却され、取引の明細は含まれない。"
+                    "min_level は high（高）・medium（中以上）・low（すべて）のいずれか。"
+                ),
+                "inputSchema": {
+                    "json": {
+                        "type": "object",
+                        "properties": {
+                            "date": _DATE_PROPERTY,
+                            "min_level": {
+                                "type": "string",
+                                "enum": list(RISK_LEVEL_FILTERS),
+                                "description": (
+                                    f"抽出する最低リスク区分（既定 {DEFAULT_MIN_LEVEL}）"
+                                ),
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": MAX_RISK_RANKING_LIMIT,
+                                "description": (
+                                    f"取得件数（1〜{MAX_RISK_RANKING_LIMIT}、"
+                                    f"既定 {DEFAULT_RISK_RANKING_LIMIT}）"
+                                ),
+                            },
+                        },
+                        "required": ["date"],
+                    }
+                },
+            }
+        },
+        {
+            "toolSpec": {
+                "name": TOOL_RISK_FORECAST,
+                "description": (
+                    f"指定した取込日付を最終日とする直近 {FORECAST_WINDOW_DAYS} 取込日の"
+                    "要確認取引件数の実績と、直前の取込日の移動平均による予測値・偏差・異常判定、"
+                    "および翌取込日の予測値を取得する。予測は単純な移動平均であり、"
+                    "季節性や傾向は考慮しない。"
+                ),
+                "inputSchema": {
+                    "json": {
+                        "type": "object",
+                        "properties": {"date": _DATE_PROPERTY},
+                        "required": ["date"],
+                    }
+                },
+            }
+        },
     ]
 }
 
@@ -163,6 +235,36 @@ _SQL_QUARANTINE_REASONS = (
     "SELECT quarantine_reason, quarantined_count, quarantined_tx_share "
     "FROM mart_quarantine_reason_summary WHERE partition_date = CAST(? AS DATE) "
     "ORDER BY quarantined_count DESC, quarantine_reason"
+)
+
+# 区分条件は RISK_LEVEL_FILTERS の固定値、LIMIT は検証済みの整数のみを埋め込む
+_SQL_RISK_RANKING_TEMPLATE = (
+    "SELECT account_id, risk_score, risk_level, high_value_points, late_night_points, "
+    "frequent_account_points, pii_suspected_points, amount_deviation_points, "
+    "tx_count, total_amount_jpy, COUNT(*) OVER () AS matched_count "
+    "FROM mart_account_risk_scores "
+    "WHERE partition_date = CAST(? AS DATE) AND risk_level IN {levels} "
+    "ORDER BY risk_score DESC, account_id "
+    "LIMIT {limit}"
+)
+_SQL_RISK_FORECAST = (
+    "SELECT partition_date, flagged_count, baseline_flagged_count, baseline_stddev, deviation, "
+    "is_anomalous, next_day_forecast_flagged_count, high_risk_account_count "
+    "FROM mart_daily_risk_forecast WHERE partition_date <= CAST(? AS DATE) "
+    f"ORDER BY partition_date DESC LIMIT {FORECAST_WINDOW_DAYS}"
+)
+_RISK_POINT_COLUMNS = {
+    "high_value": "high_value_points",
+    "late_night": "late_night_points",
+    "frequent_account": "frequent_account_points",
+    "pii_suspected": "pii_suspected_points",
+    "amount_deviation": "amount_deviation_points",
+}
+_RISK_SCORE_NOTE = (
+    "リスクスコアは要確認口座の優先順位付けのための指標であり、不正の確定を意味しない。"
+)
+_FORECAST_NOTE = (
+    "予測値は直前の取込日の移動平均による単純なベースラインであり、季節性や傾向は考慮しない。"
 )
 
 _INTEGER_TYPES = frozenset({"tinyint", "smallint", "integer", "bigint"})
@@ -202,14 +304,23 @@ def _validate_flag_type(value: Any) -> str:
     return value
 
 
-def _validate_limit(value: Any) -> int:
+def _validate_limit(
+    value: Any, default: int = DEFAULT_FLAGGED_LIMIT, maximum: int = MAX_FLAGGED_LIMIT
+) -> int:
     if value is None:
-        return DEFAULT_FLAGGED_LIMIT
+        return default
     # bool は int のサブクラスのため明示的に除外する
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ToolInputError(f"limit は 1〜{MAX_FLAGGED_LIMIT} の整数で指定してください。")
-    if not 1 <= value <= MAX_FLAGGED_LIMIT:
-        raise ToolInputError(f"limit は 1〜{MAX_FLAGGED_LIMIT} の整数で指定してください。")
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
+        raise ToolInputError(f"limit は 1〜{maximum} の整数で指定してください。")
+    return value
+
+
+def _validate_min_level(value: Any) -> str:
+    if value is None:
+        return DEFAULT_MIN_LEVEL
+    if not isinstance(value, str) or value not in RISK_LEVEL_FILTERS:
+        allowed = ", ".join(RISK_LEVEL_FILTERS)
+        raise ToolInputError(f"min_level は {allowed} のいずれかを指定してください。")
     return value
 
 
@@ -331,7 +442,70 @@ class AthenaToolExecutor:
             )
             return {"date": target_date, "reasons": rows, "truncated": truncated}
 
+        if name == TOOL_ACCOUNT_RISK_RANKING:
+            _reject_unknown_keys(tool_input, {"date", "min_level", "limit"})
+            target_date = _validate_date(tool_input.get("date"))
+            min_level = _validate_min_level(tool_input.get("min_level"))
+            limit = _validate_limit(
+                tool_input.get("limit"), DEFAULT_RISK_RANKING_LIMIT, MAX_RISK_RANKING_LIMIT
+            )
+            return self._account_risk_ranking(target_date, min_level, limit, timeout_seconds)
+
+        if name == TOOL_RISK_FORECAST:
+            _reject_unknown_keys(tool_input, {"date"})
+            target_date = _validate_date(tool_input.get("date"))
+            return self._risk_forecast(target_date, timeout_seconds)
+
         raise ToolInputError(f"未定義のツールです: {name}")
+
+    def _account_risk_ranking(
+        self, target_date: str, min_level: str, limit: int, timeout_seconds: float
+    ) -> dict[str, Any]:
+        levels = "(" + ", ".join(f"'{level}'" for level in RISK_LEVEL_FILTERS[min_level]) + ")"
+        sql = _SQL_RISK_RANKING_TEMPLATE.format(levels=levels, limit=limit)
+        rows, _ = self._run_query(sql, [target_date], timeout_seconds)
+        matched = rows[0].get("matched_count", len(rows)) if rows else 0
+        accounts = []
+        for row in rows:
+            account_id = row.get("account_id")
+            accounts.append(
+                {
+                    "account_id": mask_account_id(account_id)
+                    if isinstance(account_id, str)
+                    else None,
+                    "risk_score": row.get("risk_score"),
+                    "risk_level": row.get("risk_level"),
+                    "points": {key: row.get(col) for key, col in _RISK_POINT_COLUMNS.items()},
+                    "tx_count": row.get("tx_count"),
+                    "total_amount_jpy": row.get("total_amount_jpy"),
+                }
+            )
+        return {
+            "date": target_date,
+            "min_level": min_level,
+            "matched_count": matched,
+            "returned_count": len(accounts),
+            "accounts": accounts,
+            "note": _RISK_SCORE_NOTE,
+        }
+
+    def _risk_forecast(self, target_date: str, timeout_seconds: float) -> dict[str, Any]:
+        rows, _ = self._run_query(_SQL_RISK_FORECAST, [target_date], timeout_seconds)
+        # 降順で取得した先頭行が指定日でない場合（未取込日・未来日）は該当データなしとする
+        if not rows or rows[0].get("partition_date") != target_date:
+            return {
+                "date": target_date,
+                "found": False,
+                "next_day_forecast_flagged_count": None,
+                "days": [],
+            }
+        return {
+            "date": target_date,
+            "found": True,
+            "next_day_forecast_flagged_count": rows[0].get("next_day_forecast_flagged_count"),
+            "days": list(reversed(rows)),
+            "note": _FORECAST_NOTE,
+        }
 
     def _run_query(
         self, sql: str, parameters: list[str], timeout_seconds: float

@@ -28,10 +28,12 @@ from chat_api.assistant import (
 from chat_api.handler import AwsClients, ChatSettings, handle_request
 from chat_api.tools import (
     ATHENA_CALL_WORST_CASE_SECONDS,
+    TOOL_ACCOUNT_RISK_RANKING,
     TOOL_CONFIG,
     TOOL_DAILY_SUMMARY,
     TOOL_FLAGGED_TRANSACTIONS,
     TOOL_QUARANTINE_REASONS,
+    TOOL_RISK_FORECAST,
     AthenaToolExecutor,
     AthenaToolSettings,
     mask_account_id,
@@ -169,17 +171,19 @@ def test_mask_account_id_keeps_only_last_three_digits(raw: str, expected: str) -
 # ---------------------------------------------------------------------------
 
 
-def test_tool_config_defines_exactly_three_fixed_tools() -> None:
-    """モデルに提供するツールは固定 3 種のみで、SQL を受け取る引数を持たないことを確認する。"""
+def test_tool_config_defines_exactly_five_fixed_tools() -> None:
+    """モデルに提供するツールは固定 5 種のみで、SQL を受け取る引数を持たないことを確認する。"""
     specs = [t["toolSpec"] for t in TOOL_CONFIG["tools"]]
     assert [s["name"] for s in specs] == [
         TOOL_DAILY_SUMMARY,
         TOOL_FLAGGED_TRANSACTIONS,
         TOOL_QUARANTINE_REASONS,
+        TOOL_ACCOUNT_RISK_RANKING,
+        TOOL_RISK_FORECAST,
     ]
     for spec in specs:
         properties = spec["inputSchema"]["json"]["properties"]
-        assert set(properties) <= {"date", "flag_type", "limit"}
+        assert set(properties) <= {"date", "flag_type", "limit", "min_level"}
 
 
 @pytest.mark.parametrize(
@@ -214,6 +218,17 @@ def test_tool_config_defines_exactly_three_fixed_tools() -> None:
             "limit",
         ),
         (TOOL_QUARANTINE_REASONS, {"date": "2026-13-01"}, "実在しない日付"),
+        (TOOL_ACCOUNT_RISK_RANKING, {"date": "2026-12-07", "min_level": "HIGH"}, "min_level"),
+        (TOOL_ACCOUNT_RISK_RANKING, {"date": "2026-12-07", "min_level": "高"}, "min_level"),
+        (TOOL_ACCOUNT_RISK_RANKING, {"date": "2026-12-07", "min_level": 1}, "min_level"),
+        (TOOL_ACCOUNT_RISK_RANKING, {"date": "2026-12-07", "limit": 0}, "limit"),
+        (TOOL_ACCOUNT_RISK_RANKING, {"date": "2026-12-07", "limit": 21}, "limit"),
+        (TOOL_ACCOUNT_RISK_RANKING, {"date": "2026-12-07", "limit": True}, "limit"),
+        (TOOL_ACCOUNT_RISK_RANKING, {"date": "2026-12-07", "limit": "5"}, "limit"),
+        (TOOL_ACCOUNT_RISK_RANKING, {"date": "2026-12-07", "flag_type": "any"}, "未対応の引数"),
+        (TOOL_ACCOUNT_RISK_RANKING, {}, "YYYY-MM-DD"),
+        (TOOL_RISK_FORECAST, {"date": "2026-12-07", "limit": 7}, "未対応の引数"),
+        (TOOL_RISK_FORECAST, {"date": "12/07/2026"}, "YYYY-MM-DD"),
         ("run_sql", {"query": "SELECT * FROM t"}, "未定義のツール"),
         (TOOL_DAILY_SUMMARY, ["2026-12-08"], "JSON オブジェクト"),
     ],
@@ -738,3 +753,172 @@ def test_quarantine_reasons_marks_truncated_results() -> None:
     )
 
     assert payload["truncated"] is True
+
+
+# ---------------------------------------------------------------------------
+# 口座リスクスコア・要確認件数予測
+# ---------------------------------------------------------------------------
+
+RANKING_COLUMNS = [
+    ("account_id", "varchar"),
+    ("risk_score", "double"),
+    ("risk_level", "varchar"),
+    ("high_value_points", "double"),
+    ("late_night_points", "double"),
+    ("frequent_account_points", "double"),
+    ("pii_suspected_points", "double"),
+    ("amount_deviation_points", "double"),
+    ("tx_count", "bigint"),
+    ("total_amount_jpy", "bigint"),
+    ("matched_count", "bigint"),
+]
+
+FORECAST_COLUMNS = [
+    ("partition_date", "date"),
+    ("flagged_count", "bigint"),
+    ("baseline_flagged_count", "double"),
+    ("baseline_stddev", "double"),
+    ("deviation", "double"),
+    ("is_anomalous", "boolean"),
+    ("next_day_forecast_flagged_count", "double"),
+    ("high_risk_account_count", "bigint"),
+]
+
+
+def _forecast_row(day: str, flagged: str, next_day: str) -> list[str | None]:
+    return [day, flagged, "50.0", "3.0", "1.0", "false", next_day, "1"]
+
+
+def test_account_risk_ranking_masks_account_and_filters_level() -> None:
+    """口座リスクスコアは区分を固定値で絞り込み、口座 ID を伏字化し、明細列を照会しない。"""
+    rows = [
+        ["ACC-125-5614226", "85.0", "high", "20.0", "15.0", "20.0", "0.0", "30.0", "6", "2100000"]
+        + ["3"],
+        ["ACC-754-2867825", "45.0", "medium", "20.0", "0.0", "0.0", "0.0", "25.0", "2", "800000"]
+        + ["3"],
+    ]
+    athena = _athena_mock(_result_set(RANKING_COLUMNS, rows))
+
+    result = _executor(athena).execute(
+        "tu-1", TOOL_ACCOUNT_RISK_RANKING, {"date": "2026-12-07"}, timeout_seconds=5
+    )
+
+    kwargs = athena.start_query_execution.call_args.kwargs
+    query = kwargs["QueryString"]
+    assert "mart_account_risk_scores" in query
+    assert "risk_level IN ('high', 'medium')" in query
+    assert "LIMIT 10" in query
+    assert kwargs["ExecutionParameters"] == ["'2026-12-07'"]
+    for column in ("memo", "merchant_name", "tx_id", "transacted_at"):
+        assert column not in query.lower()
+    payload = _payload(result)
+    assert payload["min_level"] == "medium"
+    assert payload["matched_count"] == 3
+    assert payload["returned_count"] == 2
+    first = payload["accounts"][0]
+    assert first["account_id"] == "ACC-***-****226"
+    assert first["risk_score"] == pytest.approx(85.0)
+    assert first["points"] == {
+        "high_value": 20.0,
+        "late_night": 15.0,
+        "frequent_account": 20.0,
+        "pii_suspected": 0.0,
+        "amount_deviation": 30.0,
+    }
+    assert "matched_count" not in first
+    assert "不正の確定" in payload["note"]
+    assert "5614226" not in json.dumps(payload, ensure_ascii=False)
+
+
+@pytest.mark.parametrize(
+    ("min_level", "levels"),
+    [("high", "('high')"), ("medium", "('high', 'medium')"), ("low", "('high', 'medium', 'low')")],
+)
+def test_account_risk_ranking_level_filter_and_limit(min_level: str, levels: str) -> None:
+    athena = _athena_mock()
+
+    payload = _payload(
+        _executor(athena).execute(
+            "tu-1",
+            TOOL_ACCOUNT_RISK_RANKING,
+            {"date": "2026-12-07", "min_level": min_level, "limit": 20},
+            timeout_seconds=5,
+        )
+    )
+
+    query = athena.start_query_execution.call_args.kwargs["QueryString"]
+    assert f"risk_level IN {levels}" in query
+    assert "LIMIT 20" in query
+    assert payload["matched_count"] == 0
+    assert payload["accounts"] == []
+
+
+def test_risk_forecast_returns_ascending_window_and_next_day() -> None:
+    """予測は指定日を最終日とする直近 7 取込日を昇順で返し、翌取込日の予測値を併記する。"""
+    rows = [
+        _forecast_row(f"2026-12-{day:02d}", str(40 + day), f"{45 + day}.5")
+        for day in range(7, 0, -1)
+    ]
+    athena = _athena_mock(_result_set(FORECAST_COLUMNS, rows))
+
+    payload = _payload(
+        _executor(athena).execute(
+            "tu-1", TOOL_RISK_FORECAST, {"date": "2026-12-07"}, timeout_seconds=5
+        )
+    )
+
+    kwargs = athena.start_query_execution.call_args.kwargs
+    assert "mart_daily_risk_forecast" in kwargs["QueryString"]
+    assert "LIMIT 7" in kwargs["QueryString"]
+    assert kwargs["ExecutionParameters"] == ["'2026-12-07'"]
+    assert payload["found"] is True
+    assert [d["partition_date"] for d in payload["days"]] == [
+        f"2026-12-{day:02d}" for day in range(1, 8)
+    ]
+    assert payload["next_day_forecast_flagged_count"] == pytest.approx(52.5)
+    assert payload["days"][-1]["is_anomalous"] is False
+    assert "移動平均" in payload["note"]
+
+
+def test_risk_forecast_reports_not_found_when_date_missing() -> None:
+    """指定日の行が存在しない場合は、過去日の行があっても該当データなしとして返す。"""
+    rows = [_forecast_row("2026-12-08", "50", "48.0"), _forecast_row("2026-12-07", "47", "46.0")]
+    athena = _athena_mock(_result_set(FORECAST_COLUMNS, rows))
+
+    payload = _payload(
+        _executor(athena).execute(
+            "tu-1", TOOL_RISK_FORECAST, {"date": "2026-12-20"}, timeout_seconds=5
+        )
+    )
+
+    assert payload == {
+        "date": "2026-12-20",
+        "found": False,
+        "next_day_forecast_flagged_count": None,
+        "days": [],
+    }
+
+
+def test_risk_tool_requests_are_valid_for_real_athena_api(aws_env: None) -> None:
+    """moto の Athena で、新ツールのリクエストが botocore のパラメーター検証を通過する。"""
+    athena = boto3.client("athena", region_name="ap-northeast-1")
+    athena.create_work_group(
+        Name=WORKGROUP,
+        Configuration={"ResultConfiguration": {"OutputLocation": "s3://results/query-results/"}},
+    )
+    executor = AthenaToolExecutor(athena, ATHENA_SETTINGS)
+
+    ranking = _payload(
+        executor.execute(
+            "tu-1",
+            TOOL_ACCOUNT_RISK_RANKING,
+            {"date": "2026-12-07", "min_level": "high", "limit": 5},
+            timeout_seconds=5,
+        )
+    )
+    forecast = _payload(
+        executor.execute("tu-2", TOOL_RISK_FORECAST, {"date": "2026-12-07"}, timeout_seconds=5)
+    )
+
+    assert ranking["returned_count"] == 0
+    assert forecast["found"] is False
