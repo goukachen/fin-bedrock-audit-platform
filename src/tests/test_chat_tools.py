@@ -57,6 +57,7 @@ SETTINGS = ChatSettings(
     output_guardrail_id="gr-output-test",
     output_guardrail_version="2",
     alert_topic_arn=f"arn:aws:sns:ap-northeast-1:{'0' * 12}:test-alerts",
+    audit_log_bucket="test-audit-logs",
     athena_workgroup=WORKGROUP,
     athena_database=DATABASE,
 )
@@ -620,7 +621,9 @@ def test_handler_runs_tools_and_saves_only_masked_final_reply(table: Any) -> Non
         _text_response("担当者 山田太郎 の確認対象は 50 件です。"),
     ]
     athena = _athena_mock(_result_set(SUMMARY_COLUMNS, [SUMMARY_ROW]))
-    clients = AwsClients(table=table, bedrock=bedrock, sns=MagicMock(), athena=athena)
+    clients = AwsClients(
+        table=table, bedrock=bedrock, sns=MagicMock(), audit_s3=MagicMock(), athena=athena
+    )
 
     response = handle_request(_chat_event("12月8日の要確認件数は？"), SETTINGS, clients)
 
@@ -639,7 +642,9 @@ def test_handler_disables_tools_without_athena_settings(table: Any) -> None:
     bedrock.apply_guardrail.side_effect = _guardrail()
     bedrock.converse.return_value = _text_response("一般的な回答")
     settings = ChatSettings(**{**SETTINGS.__dict__, "athena_workgroup": "", "athena_database": ""})
-    clients = AwsClients(table=table, bedrock=bedrock, sns=MagicMock(), athena=MagicMock())
+    clients = AwsClients(
+        table=table, bedrock=bedrock, sns=MagicMock(), audit_s3=MagicMock(), athena=MagicMock()
+    )
 
     response = handle_request(_chat_event("監査観点を教えて"), settings, clients)
 

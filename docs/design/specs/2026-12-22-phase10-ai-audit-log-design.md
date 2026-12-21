@@ -4,7 +4,7 @@
 | :--- | :--- |
 | 対象ブランチ | `feat/phase10-ai-audit-log` |
 | 作成日 | 2026-12-22 |
-| 状態 | レビュー待ち（未実装） |
+| 状態 | 承認済み（10A 実装済み、10B〜10D 未着手） |
 
 ## 1. 目的
 
@@ -116,10 +116,10 @@ sequenceDiagram
 | :--- | :--- | :---: | :---: | :--- |
 | `schema_version` | string | ○ | ○ | `1.0` |
 | `event_type` | string | ○ | ○ | `request_received` / `request_completed` |
-| `request_id` | string | ○ | ○ | API Gateway の `requestContext.requestId`（アクセスログの `requestId` と一致） |
+| `request_id` | string | ○ | ○ | API Gateway の `requestContext.requestId`（アクセスログの `requestId` と一致）。値がない直接呼び出しでは `direct-<UUID>` を採番する |
 | `occurred_at` | string | ○ | ○ | 記録日時（UTC、ISO 8601） |
 | `user_sub` | string | ○ | ○ | 検証済み JWT クレーム `sub` |
-| `route` | string | ○ | ○ | `POST /chat` など、定義済みのルートキー |
+| `route` | string | ○ | ○ | `POST /chat` など、定義済みのルートキー（未定義のルートは `unknown`） |
 | `session_id` | string | | ○ | 形式検証を通過したセッション ID（不正な場合は null） |
 | `outcome` | string | | ○ | 下表の結果区分 |
 | `http_status` | int | | ○ | 応答ステータス |
@@ -137,7 +137,7 @@ sequenceDiagram
 
 | 値 | 条件 |
 | :--- | :--- |
-| `answered` | 回答を生成した（処理時間・往復回数の上限による案内文を含む） |
+| `answered` | 回答を生成した（処理時間・往復回数の上限、モデルの安全フィルターによる案内文を含む） |
 | `blocked_input` / `blocked_output` | 入力・出力の Guardrail で遮断した |
 | `history_returned` | 会話履歴を返却した |
 | `invalid_request` | 入力検証エラー（`400`・`404`） |
@@ -211,8 +211,8 @@ where r.partition_date = date '2026-12-21'
 | :--- | :--- |
 | `audit.py`（新規） | イベントの組み立てと S3 への書き込み。リクエストごとに生成し、グローバル変数に状態を持たない |
 | `handler.py` | 受信・完了の記録、結果区分の判定、記録失敗時の `500` 応答 |
-| `assistant.py` | 応答本文に加え、トークン数・リクエスト ID・ツールの実行記録を返す |
-| `tools.py` | 検証済み引数、件数、Athena の実行 ID を実行記録として返す |
+| `assistant.py` | Converse のトークン数・リクエスト ID を、リクエスト単位の記録オブジェクトへ逐次追記する（後続の処理が失敗しても照会の事実を失わないよう、戻り値では返さない） |
+| `tools.py` | 検証済み引数、件数、Athena の実行 ID を同じ記録オブジェクトへ追記する |
 
 会話 API の外部仕様（リクエスト・レスポンスの形式）は変更しない。
 
@@ -253,12 +253,17 @@ where r.partition_date = date '2026-12-21'
 | 10C | 模擬イベントの生成、dbt モデル・テスト | なし |
 | 10D | dev 環境への apply と受け入れ条件の検証、関連文書の更新 | あり（事前に変更内容と費用を提示し、承認を得る） |
 
-10A のコードは 10B のバケットに依存するため、dev 環境へは 10D で同時に反映する。
+10A のコードは環境変数 `AUDIT_LOG_BUCKET` を必須とし、10B のバケットに依存するため、dev 環境へは 10D で同時に反映する。
 
 ## 9. 既知の制約
 
 - オーソライザーが拒否した要求は監査イベントに含まれず、アクセスログの保持期間（3 日）を過ぎると確認できない。
 - 会話本文は会話履歴（30 日）にのみ存在する。監査ログの保持期間を延長しても、期限後に本文は確認できない。
+- `session_id` は形式のみを検証するため、利用者が番号などを指定した場合はその値が記録される。監査相談画面は UUID を採番するため通常は発生しない。
+- S3 への書き込みが読取タイムアウトとなった場合、完了イベントが実際には保存され、利用者には `500` が返っていても `answered` と記録されることがある。
+- Athena の照会開始がタイムアウトした場合、実行 ID のない `failed` として記録されるが、照会が開始されている可能性がある。CloudTrail の `StartQueryExecution` で補完して確認する。
+- 往復回数の上限到達後にモデルが要求したツールは、実行も記録もしない（データの照会は発生しない）。
+- 遮断後のアラート通知で想定外の例外が発生した要求は `error` となる。遮断の集計では `blocked_categories` も併用する。
 - 遮断された要求は、本文を復元できない（個人情報保護を優先した意図的な制約）。
 - 1 リクエスト 2 オブジェクトのため、要求数が大幅に増えると小さなファイルが増加する。その場合は Firehose による集約、または日次の Parquet 変換を検討する。
 - Trivy で CloudTrail の CMK 暗号化・CloudWatch Logs 連携などが検出される可能性がある。除外する場合は基本設計書 7.2 節の規則に従い、理由を併記する。

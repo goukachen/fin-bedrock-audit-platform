@@ -19,7 +19,11 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Protocol
 
+from botocore.exceptions import ClientError
+
+from chat_api.audit import TOOL_REJECTED, ModelUsage
 from chat_api.history import ROLE_ASSISTANT, ROLE_USER, ChatMessage
+from chat_api.tools import new_tool_call_record
 
 LOGGER = logging.getLogger(__name__)
 
@@ -153,12 +157,16 @@ def _tool_results(
     tool_uses: list[dict[str, Any]],
     tool_executor: ToolExecutor,
     deadline: Deadline,
+    usage: ModelUsage,
 ) -> list[dict[str, Any]]:
     """モデルが要求した toolUse ごとに toolResult を生成する（要求数と同数を必ず返す）。"""
     results: list[dict[str, Any]] = []
     for index, tool_use in enumerate(tool_uses):
         tool_use_id = str(tool_use.get("toolUseId", ""))
         if index >= MAX_TOOL_CALLS_PER_ROUND:
+            usage.tool_calls.append(
+                new_tool_call_record(str(tool_use.get("name", "")), TOOL_REJECTED)
+            )
             error = {"error": "1 回の応答で実行できるツール数の上限を超えました。"}
             results.append({"toolResult": {"toolUseId": tool_use_id, "content": [{"json": error}]}})
             continue
@@ -172,6 +180,18 @@ def _tool_results(
     return results
 
 
+def _converse(bedrock_client: Any, usage: ModelUsage, **request: Any) -> dict[str, Any]:
+    """Converse を呼び出し、監査用の利用記録を追記する（失敗時もリクエスト ID を残す）。"""
+    usage.model_id = request["modelId"]
+    try:
+        response = bedrock_client.converse(**request)
+    except ClientError as exc:
+        usage.add_response(exc.response)
+        raise
+    usage.add_response(response)
+    return response
+
+
 def generate_reply(
     bedrock_client: Any,
     model_id: str,
@@ -180,11 +200,18 @@ def generate_reply(
     tool_executor: ToolExecutor | None = None,
     deadline: Deadline | None = None,
     today: date | None = None,
+    usage: ModelUsage | None = None,
 ) -> str:
-    """Converse API でモデル応答テキストを生成する（ツール指定時は tool use ループを実行する）。"""
+    """Converse API でモデル応答テキストを生成する（ツール指定時は tool use ループを実行する）。
+
+    usage を指定した場合は、モデル呼び出しの記録を監査用に追記する。
+    """
+    usage = usage if usage is not None else ModelUsage()
     system = build_system_prompt(tool_executor is not None, today or datetime.now(JST).date())
     if tool_executor is None:
-        response = bedrock_client.converse(
+        response = _converse(
+            bedrock_client,
+            usage,
             modelId=model_id,
             system=system,
             messages=messages,
@@ -200,7 +227,9 @@ def generate_reply(
     while True:
         if deadline.remaining() < CONVERSE_WORST_CASE_SECONDS + FINALIZE_RESERVE_SECONDS:
             return TOOL_TIME_LIMIT_REPLY
-        response = bedrock_client.converse(
+        response = _converse(
+            bedrock_client,
+            usage,
             modelId=model_id,
             system=system,
             messages=conversation,
@@ -217,5 +246,8 @@ def generate_reply(
         tool_rounds += 1
         conversation.append({"role": ROLE_ASSISTANT, "content": content})
         conversation.append(
-            {"role": ROLE_USER, "content": _tool_results(tool_uses, tool_executor, deadline)}
+            {
+                "role": ROLE_USER,
+                "content": _tool_results(tool_uses, tool_executor, deadline, usage),
+            }
         )
