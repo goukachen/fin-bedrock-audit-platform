@@ -13,6 +13,8 @@ variable "default_model_id" {
   type        = string
   default     = "jp.anthropic.claude-haiku-4-5-20251001-v1:0"
 
+  # jp.anthropic.claude-haiku-5-5 は切替候補として許可しているが、当該アカウントでは新しいモデルに対する
+  # アカウント単位の提供制限が解除されるまで、Converse の実行時に AccessDeniedException となる
   validation {
     condition = contains([
       "jp.anthropic.claude-haiku-4-5-20251001-v1:0",
