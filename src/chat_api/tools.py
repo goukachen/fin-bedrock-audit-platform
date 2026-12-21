@@ -247,6 +247,11 @@ _SQL_RISK_RANKING_TEMPLATE = (
     "ORDER BY risk_score DESC, account_id "
     "LIMIT {limit}"
 )
+# 該当口座 0 件の場合に、未取込日と「指定区分以上の口座なし」を区別するための当日行数
+_SQL_RISK_DAY_COUNT = (
+    "SELECT COUNT(*) AS day_account_count FROM mart_account_risk_scores "
+    "WHERE partition_date = CAST(? AS DATE)"
+)
 _SQL_RISK_FORECAST = (
     "SELECT partition_date, flagged_count, baseline_flagged_count, baseline_stddev, deviation, "
     "is_anomalous, next_day_forecast_flagged_count, high_risk_account_count "
@@ -463,7 +468,15 @@ class AthenaToolExecutor:
     ) -> dict[str, Any]:
         levels = "(" + ", ".join(f"'{level}'" for level in RISK_LEVEL_FILTERS[min_level]) + ")"
         sql = _SQL_RISK_RANKING_TEMPLATE.format(levels=levels, limit=limit)
+        started = self._clock()
         rows, _ = self._run_query(sql, [target_date], timeout_seconds)
+        found = bool(rows)
+        if not rows:
+            # 2 回の照会の合計がツール 1 回分の制限時間に収まるよう、残り時間のみを与える
+            # （不足時は制限時間超過のエラー結果となり、誤解を招く 0 件の回答は返さない）
+            remaining = timeout_seconds - (self._clock() - started)
+            count_rows, _ = self._run_query(_SQL_RISK_DAY_COUNT, [target_date], remaining)
+            found = bool(count_rows) and bool(count_rows[0].get("day_account_count"))
         matched = rows[0].get("matched_count", len(rows)) if rows else 0
         accounts = []
         for row in rows:
@@ -482,6 +495,8 @@ class AthenaToolExecutor:
             )
         return {
             "date": target_date,
+            # found が false の場合は当日のスコアが存在しない（未取込日）ことを示す
+            "found": found,
             "min_level": min_level,
             "matched_count": matched,
             "returned_count": len(accounts),

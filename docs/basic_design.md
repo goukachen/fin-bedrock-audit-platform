@@ -177,7 +177,7 @@ Guardrail による遮断は業務上の正常系として `200`・`"blocked": t
 | `get_daily_compliance_summary` | `mart_daily_compliance_summary` | `date`：`YYYY-MM-DD` 形式かつ実在日 | 取込件数・正常件数・隔離件数・隔離率・合計金額・各フラグ件数 |
 | `list_flagged_transactions` | `mart_transaction_risk_flags` | `date`、`flag_type`：any / high_value / late_night / frequent_account / pii_suspected、`limit`：1〜20 の整数（既定 10） | 取引 ID、伏字化した口座 ID（末尾 3 桁のみ表示）、金額、取引先名、取引日時（JST）、各フラグ、該当件数 |
 | `get_quarantine_reason_summary` | `mart_quarantine_reason_summary` | `date` | 隔離理由別の件数・当日の隔離取引に占める割合 |
-| `get_account_risk_ranking` | `mart_account_risk_scores` | `date`、`min_level`：high / medium / low（既定 medium、指定区分以上を抽出）、`limit`：1〜20 の整数（既定 10） | 伏字化した口座 ID、リスクスコア、区分、配点の内訳、取引件数、合計金額、該当口座数、スコアが不正の確定を意味しない旨の注記 |
+| `get_account_risk_ranking` | `mart_account_risk_scores` | `date`、`min_level`：high / medium / low（既定 medium、指定区分以上を抽出）、`limit`：1〜20 の整数（既定 10） | 当日のスコアの有無（`found`。0 件時のみ当日の行数を追加照会して未取込日と区別し、2 回の照会の合計はツール 1 回分の制限時間内に収める）、伏字化した口座 ID、リスクスコア、区分、配点の内訳、取引件数、合計金額、該当口座数、スコアが不正の確定を意味しない旨の注記 |
 | `get_risk_forecast` | `mart_daily_risk_forecast` | `date` | 指定日を最終日とする直近 7 取込日（昇順）の実績・予測値・標準偏差・偏差・異常判定・high 区分の口座数、翌取込日の予測値。指定日の行がない場合は該当データなし |
 
 - モデルには SQL を生成させない。クエリは固定文字列とし、抽出条件の列名は列挙値と列名の対応表からのみ選択し、`LIMIT` は検証済みの整数のみを埋め込む。日付は `ExecutionParameters` で渡す（Athena の仕様により単一引用符で囲んだ文字列リテラルとして渡し、値は日付形式に限定する）。
@@ -651,7 +651,7 @@ flowchart LR
 | 出力側の検知 | モデル応答に対する資金洗浄・金融詐欺の検知は出力側 MISCONDUCT（MEDIUM）のみが担う |
 | dbt の個人情報判定 | 半角数字の定型パターンのみを検知し、全角数字・他の桁構成は対象外 |
 | リスクスコア・予測 | 口座リスクスコアの配点は模擬データに合わせた検証用の値で、業務基準ではない。予測は直近 7 取込日の単純な移動平均であり、季節性・傾向、取込のない日（休日など）は考慮しない |
-| 照会ツール | 取込日単位の固定 5 種のみで、期間集計・任意条件での検索には対応しない。Athena の照会は 1 回最大 6 秒で打ち切るため、Endpoint 作成直後などは案内文を返す場合がある |
+| 照会ツール | 取込日単位の固定 5 種のみで、期間集計・任意条件での検索には対応しない。Athena の照会は 1 回最大 8 秒で打ち切るため、Endpoint 作成直後などは案内文を返す場合がある |
 | 監査相談画面 | ローカル実行専用で `USER_PASSWORD_AUTH` に依存する。トークンの自動更新は行わず、有効期限（60 分）切れ時は再サインインを求める |
 | dbt-athena の出力保持 | `dbt/` 配下のデータは 30 日で削除されるがテーブル定義は残るため、期限後は `dbt build --target athena` で再生成する |
 | CI/CD | state がローカル管理のため、CI は検査のみで plan / apply は行わない |

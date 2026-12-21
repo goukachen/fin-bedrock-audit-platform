@@ -812,6 +812,8 @@ def test_account_risk_ranking_masks_account_and_filters_level() -> None:
     for column in ("memo", "merchant_name", "tx_id", "transacted_at"):
         assert column not in query.lower()
     payload = _payload(result)
+    assert payload["found"] is True
+    assert athena.start_query_execution.call_count == 1
     assert payload["min_level"] == "medium"
     assert payload["matched_count"] == 3
     assert payload["returned_count"] == 2
@@ -835,7 +837,8 @@ def test_account_risk_ranking_masks_account_and_filters_level() -> None:
     [("high", "('high')"), ("medium", "('high', 'medium')"), ("low", "('high', 'medium', 'low')")],
 )
 def test_account_risk_ranking_level_filter_and_limit(min_level: str, levels: str) -> None:
-    athena = _athena_mock()
+    # 該当 0 件のため当日行数の照会が続く（2 回目も空結果のため未取込日として扱われる）
+    athena = _athena_mock(states=["SUCCEEDED", "SUCCEEDED"])
 
     payload = _payload(
         _executor(athena).execute(
@@ -846,11 +849,12 @@ def test_account_risk_ranking_level_filter_and_limit(min_level: str, levels: str
         )
     )
 
-    query = athena.start_query_execution.call_args.kwargs["QueryString"]
+    query = athena.start_query_execution.call_args_list[0].kwargs["QueryString"]
     assert f"risk_level IN {levels}" in query
     assert "LIMIT 20" in query
     assert payload["matched_count"] == 0
     assert payload["accounts"] == []
+    assert payload["found"] is False
 
 
 def test_risk_forecast_returns_ascending_window_and_next_day() -> None:
@@ -922,3 +926,60 @@ def test_risk_tool_requests_are_valid_for_real_athena_api(aws_env: None) -> None
 
     assert ranking["returned_count"] == 0
     assert forecast["found"] is False
+
+
+def _two_query_athena(first: dict[str, Any], second: dict[str, Any]) -> MagicMock:
+    athena = _athena_mock(states=["SUCCEEDED", "SUCCEEDED"])
+    athena.get_query_results.side_effect = [first, second]
+    return athena
+
+
+def test_account_risk_ranking_distinguishes_missing_date_from_no_match() -> None:
+    """該当口座 0 件の場合は当日の行数を照会し、未取込日（found: false）と区別する。"""
+    count_columns = [("day_account_count", "bigint")]
+    missing = _two_query_athena(
+        _result_set(RANKING_COLUMNS, []), _result_set(count_columns, [["0"]])
+    )
+    no_match = _two_query_athena(
+        _result_set(RANKING_COLUMNS, []), _result_set(count_columns, [["80"]])
+    )
+
+    missing_payload = _payload(
+        _executor(missing).execute(
+            "tu-1", TOOL_ACCOUNT_RISK_RANKING, {"date": "2026-12-20"}, timeout_seconds=5
+        )
+    )
+    no_match_payload = _payload(
+        _executor(no_match).execute(
+            "tu-1",
+            TOOL_ACCOUNT_RISK_RANKING,
+            {"date": "2026-12-08", "min_level": "high"},
+            timeout_seconds=5,
+        )
+    )
+
+    assert missing_payload["found"] is False
+    assert missing_payload["accounts"] == []
+    assert no_match_payload["found"] is True
+    assert no_match_payload["matched_count"] == 0
+    count_call = missing.start_query_execution.call_args_list[1].kwargs
+    assert "count(*)" in count_call["QueryString"].lower()
+    assert "mart_account_risk_scores" in count_call["QueryString"]
+    assert count_call["ExecutionParameters"] == ["'2026-12-20'"]
+
+
+def test_account_risk_ranking_count_query_shares_tool_timeout() -> None:
+    """当日行数の追加照会は 1 回目の照会の残り時間内でのみ実行し、ツールの制限時間を超えない。"""
+    clock = FakeClock()
+    athena = _slow_athena(clock, ["SUCCEEDED", "SUCCEEDED"])
+    athena.get_query_results.side_effect = lambda **_: (
+        clock.advance(ATHENA_CALL_WORST_CASE_SECONDS) or _result_set(RANKING_COLUMNS, [])
+    )
+
+    result = _executor(athena, clock).execute(
+        "tu-1", TOOL_ACCOUNT_RISK_RANKING, {"date": "2026-12-20"}, timeout_seconds=7.0
+    )
+
+    assert clock.now <= 7.0
+    assert "制限時間内に完了しませんでした" in _payload(result)["error"]
+    assert athena.start_query_execution.call_count == 1
