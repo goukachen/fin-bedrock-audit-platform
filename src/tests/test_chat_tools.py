@@ -28,6 +28,7 @@ from chat_api.assistant import (
 from chat_api.handler import AwsClients, ChatSettings, handle_request
 from chat_api.tools import (
     ATHENA_CALL_WORST_CASE_SECONDS,
+    NOT_INGESTED_MESSAGE,
     TOOL_ACCOUNT_RISK_RANKING,
     TOOL_CONFIG,
     TOOL_DAILY_SUMMARY,
@@ -900,6 +901,7 @@ def test_risk_forecast_reports_not_found_when_date_missing() -> None:
         "found": False,
         "next_day_forecast_flagged_count": None,
         "days": [],
+        "message": NOT_INGESTED_MESSAGE,
     }
 
 
@@ -960,6 +962,8 @@ def test_account_risk_ranking_distinguishes_missing_date_from_no_match() -> None
 
     assert missing_payload["found"] is False
     assert missing_payload["accounts"] == []
+    assert "未取込" in missing_payload["message"]
+    assert "message" not in no_match_payload
     assert no_match_payload["found"] is True
     assert no_match_payload["matched_count"] == 0
     count_call = missing.start_query_execution.call_args_list[1].kwargs

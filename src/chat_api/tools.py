@@ -268,6 +268,11 @@ _RISK_POINT_COLUMNS = {
 _RISK_SCORE_NOTE = (
     "リスクスコアは要確認口座の優先順位付けのための指標であり、不正の確定を意味しない。"
 )
+# 未取込日の照会結果に付与する説明文（モデルが「該当なし」と「データなし」を取り違えないようにする）
+NOT_INGESTED_MESSAGE = (
+    "指定した取込日付の集計データは存在しません（未取込の日付の可能性があります）。"
+    "該当口座や要確認取引が無いという意味ではありません。"
+)
 _FORECAST_NOTE = (
     "予測値は直前の取込日の移動平均による単純なベースラインであり、季節性や傾向は考慮しない。"
 )
@@ -493,7 +498,7 @@ class AthenaToolExecutor:
                     "total_amount_jpy": row.get("total_amount_jpy"),
                 }
             )
-        return {
+        payload: dict[str, Any] = {
             "date": target_date,
             # found が false の場合は当日のスコアが存在しない（未取込日）ことを示す
             "found": found,
@@ -503,6 +508,9 @@ class AthenaToolExecutor:
             "accounts": accounts,
             "note": _RISK_SCORE_NOTE,
         }
+        if not found:
+            payload["message"] = NOT_INGESTED_MESSAGE
+        return payload
 
     def _risk_forecast(self, target_date: str, timeout_seconds: float) -> dict[str, Any]:
         rows, _ = self._run_query(_SQL_RISK_FORECAST, [target_date], timeout_seconds)
@@ -513,6 +521,7 @@ class AthenaToolExecutor:
                 "found": False,
                 "next_day_forecast_flagged_count": None,
                 "days": [],
+                "message": NOT_INGESTED_MESSAGE,
             }
         return {
             "date": target_date,
