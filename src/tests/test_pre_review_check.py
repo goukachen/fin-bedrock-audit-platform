@@ -71,8 +71,7 @@ def test_check_simplified_chinese_reports_file_and_line(fake_root: Path) -> None
 
 def test_check_simplified_chinese_skips_excluded_and_out_of_scope_files(fake_root: Path) -> None:
     _write(fake_root / "README.md", "日本語\n")
-    # 開発者向け規約・生成物・対象外の拡張子・対象外ディレクトリは走査しない
-    _write(fake_root / "AGENTS.md", SIMPLIFIED_SAMPLE)
+    # 生成物・対象外の拡張子・対象外ディレクトリは走査しない
     _write(fake_root / "dbt_project" / "target" / "compiled.sql", SIMPLIFIED_SAMPLE)
     _write(fake_root / "src" / "__pycache__" / "cache.py", SIMPLIFIED_SAMPLE)
     _write(fake_root / "src" / "image.svg", SIMPLIFIED_SAMPLE)
@@ -81,6 +80,18 @@ def test_check_simplified_chinese_skips_excluded_and_out_of_scope_files(fake_roo
     status, _ = pre_review_check.check_simplified_chinese()
 
     assert status == "PASS"
+
+
+def test_check_simplified_chinese_scans_agent_governance_rules(fake_root: Path) -> None:
+    # 開発運用規約（AGENTS.md・.agents/）も公開されるため日本語であることを検査する
+    _write(fake_root / "AGENTS.md", f"規約\n{SIMPLIFIED_SAMPLE}\n")
+    _write(fake_root / ".agents" / "rules" / "guardrails.md", SIMPLIFIED_SAMPLE)
+
+    status, message = pre_review_check.check_simplified_chinese()
+
+    assert status == "FAIL"
+    assert "AGENTS.md:2" in message
+    assert ".agents/rules/guardrails.md:1" in message
 
 
 def test_check_simplified_chinese_fails_on_non_utf8_file(fake_root: Path) -> None:
