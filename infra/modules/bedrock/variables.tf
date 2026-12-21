@@ -11,14 +11,15 @@ variable "environment" {
 variable "default_model_id" {
   description = "監査推論に使用する既定の Bedrock 推論プロファイル ID（FinOps 規約により低単価軽量モデルのみ許可。jp. 接頭辞は推論を日本国内リージョンに限定し、apac. 接頭辞は日本国外の APAC リージョンへルーティングされる場合がある）"
   type        = string
-  default     = "jp.anthropic.claude-haiku-5-5"
+  default     = "jp.anthropic.claude-haiku-4-5-20251001-v1:0"
 
   validation {
     condition = contains([
+      "jp.anthropic.claude-haiku-4-5-20251001-v1:0",
       "jp.anthropic.claude-haiku-5-5",
       "apac.amazon.nova-lite-v1:0",
     ], var.default_model_id)
-    error_message = "default_model_id は jp.anthropic.claude-haiku-5-5 または apac.amazon.nova-lite-v1:0 のいずれかを指定してください。"
+    error_message = "default_model_id は jp.anthropic.claude-haiku-4-5-20251001-v1:0、jp.anthropic.claude-haiku-5-5、apac.amazon.nova-lite-v1:0 のいずれかを指定してください。"
   }
 }
 

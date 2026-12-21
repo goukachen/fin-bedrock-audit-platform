@@ -21,7 +21,7 @@
 | **データ取込・検証** | Amazon S3 3層バケット（`raw` / `processed` / `quarantine`）、ステートレス AWS Lambda（Python） | 形式検証・冪等性チェック・異常データ隔離（`quarantine`）・Parquet 変換を実行。Lambda は完全ステートレス設計とし、グローバル変数やクラス属性での会話履歴キャッシュを禁止（ウォームスタート再利用によるユーザー間データ混在を防止）。 |
 | **マルチユーザー会話履歴管理** | Amazon DynamoDB | `billing_mode = "PAY_PER_REQUEST"`、無料デフォルト SSE（`kms_key_arn` 未指定）、30日 TTL、および `dev` 環境は PITR 無効（`enable_pitr = false`）。`pk = USER#{user_id}#SESSION#{session_id}` / `sk = MSG#{ISO8601}` の複合キー設計とし、サーバー側 JWT 認証コンテキストから抽出した `user_id` のみで読み書きを強制分離する（IDOR 対策）。 |
 | **データ蓄積・分析** | Amazon S3（Parquet）、AWS Glue Data Catalog、Amazon Athena、`dbt-athena`（ローカル開発は DuckDB 併用） | RDS 等の常時稼働 DB を排除したサーバーレスレイクハウス構成。Athena Workgroup にスキャン量上限を設定し、意図しない課金を抑止する。 |
-| **生成AI監査・通知** | Amazon Bedrock（Claude Haiku 5.5 国内推論プロファイル `jp.` / Amazon Nova Lite）、Bedrock Guardrails、Amazon SNS | 低単価軽量モデルを採用し、Bedrock Guardrails により PII マスキングおよびプロンプトインジェクション防御を強制適用。コンプライアンス違反・高リスク検知時は SNS 経由で日本語アラートを通知する。 |
+| **生成AI監査・通知** | Amazon Bedrock（Claude Haiku 4.5 国内推論プロファイル `jp.`。Claude Haiku 5.5 / Amazon Nova Lite へ切替可能）、Bedrock Guardrails、Amazon SNS | 低単価軽量モデルを採用し、Bedrock Guardrails により PII マスキングおよびプロンプトインジェクション防御を強制適用。コンプライアンス違反・高リスク検知時は SNS 経由で日本語アラートを通知する。 |
 
 ---
 
@@ -112,7 +112,7 @@ fin-bedrock-audit-platform/
 - [x] **7E**：dev 環境への apply（IAM・環境変数・コード、0 追加・3 変更・0 削除）、`dbt build --target athena`（PASS=35、新規 mart を Athena 上に作成）、Cognito 検証用ユーザーの作成、Interface Endpoint の一時有効化（約 15 分）による監査相談画面からのエンドツーエンド検証を実施し、検証後に Endpoint を無効化（4 削除）した（2026-12-21）
   - 検証結果：日次集計・隔離理由別件数の質問に対し、Bedrock の tool use → Athena 照会 → 回答の一連の流れが成功し、回答の数値は marts の値と一致した（Lambda の実行時間は 1 回あたり約 3〜6 秒）。Endpoint 作成直後の約 1 分間は Private DNS の反映待ちにより 503 となった。
   - 実機検証で検出し修正した不具合：(1) Athena API の最悪所要時間の見積もり過大により通常の照会が打ち切られる問題（照会上限・タイムアウトを見直し）、(2) Nova Lite 組み込みの安全フィルター（`stopReason=content_filtered`）発動時に英語の定型文がそのまま表示される問題（日本語の案内文へ置換）。いずれも独立レビュー（`APPROVE`）後に dev 環境へ反映済み。
-  - 既知の制約：Amazon Nova Lite は、要確認取引の明細（取引行の一覧）を含むツール結果に対して安全フィルターで回答生成を遮断する（項目を金額のみに絞った場合やシステムプロンプトなしでも再現し、モデル側の挙動と判断）。集計系の 2 ツールは正常に動作する。Anthropic モデル（Claude Haiku 5.5）の利用承認後にモデルを切り替えて再検証する。
+  - 既知の制約：Amazon Nova Lite は、要確認取引の明細（取引行の一覧）を含むツール結果に対して安全フィルターで回答生成を遮断する（項目を金額のみに絞った場合やシステムプロンプトなしでも再現し、モデル側の挙動と判断）。集計系の 2 ツールは正常に動作する。Anthropic モデル（Claude Haiku 5.5）の利用承認後にモデルを切り替えて再検証する（2026-12-21 の調査で前提が変わり、Claude Haiku 4.5 での再検証を Phase 9B で実施する）。
 
 ### Phase 8（追加）｜`feat/phase8-risk-scoring` `[検証済み]`
 - [x] **8A**：模擬データの複数日生成（`scripts/generate_mock_data.py` の `--days`。正常取引の約 3 割を継続口座 20 口座から割り当て、継続口座のうち 2 口座に最終日と 15 日目の高額取引 4 件を追加。`--days 1` の出力は従来と同一であることを SHA-256 で検証）、ローカルゲートの模擬データ生成を `20261208` と `20261109`〜`20261207` の不足分の生成へ拡張 ※ 独立レビュー（`APPROVE`）済み
@@ -126,13 +126,19 @@ fin-bedrock-audit-platform/
   - 既知の制約：(1) Nova Lite は、口座リスクスコアの上位一覧を配点の内訳付きで求める質問に対して安全フィルターで回答生成を遮断する場合がある（ツールの照会は成功しており、区分・件数を絞った質問では回答される）。(2) Lambda のコールドスタート直後は、未取込日判定のための追加照会が制限時間に達し、時間超過の案内となる場合がある（再実行で解消）。(3) Nova Lite の応答に `<response>` タグが残る場合がある（表示上の問題であり、Anthropic モデルへの切替後に再確認する）。
   - 検証時の会話履歴（検証用 `sub`）は DynamoDB の TTL により 30 日で自動削除される。
 
+### Phase 9（追加）｜`feat/phase9-haiku45-model` `[検証済み]`
+- [x] **9A**：既定モデルを Claude Haiku 4.5 の国内推論プロファイル `jp.anthropic.claude-haiku-4-5-20251001-v1:0` へ変更（bedrock モジュールの許可モデルへ追加し、モジュール・dev 環境の既定値を変更。Claude Haiku 5.5・Nova Lite は切替候補として許可モデルに残す）※ 2026-12-21 の調査で、当該アカウントは Anthropic の初回利用申請（ユースケース登録）が提出済みで、`GetFoundationModelAvailability` も `AUTHORIZED` を返す一方、Converse は Claude Haiku 5.5・Sonnet 5.5・Sonnet 5・Opus 4.8 に対して「is not available for this account」の `AccessDeniedException` となり、Claude Haiku 4.5・Sonnet 4.6 は正常に応答することを確認した。新しいモデルに対するアカウント単位の提供制限と判断し、利用申請の承認待ちではないことが判明したため、国内推論で利用可能な Haiku 4.5 へ切り替える
+- [x] **9B**：dev 環境への apply（0 追加・3 変更・0 削除。会話 API の IAM ポリシーの対象を Haiku 4.5 の推論プロファイルと東京・大阪の基盤モデルへ変更、Lambda の環境変数 `BEDROCK_MODEL_ID`、共通パッケージのため両 Lambda の `source_code_hash`）、Interface Endpoint の一時有効化（約 10 分）によるエンドツーエンド検証を実施し、検証後に Endpoint を無効化（4 削除、事後の plan で差分なし）した（2026-12-21）
+  - 検証結果：Phase 8 と同様に、検証用の `sub` クレームを付与した API Gateway 形式のイベントで会話 API Lambda を直接呼び出した。日次集計・要確認取引一覧・隔離理由別件数・口座リスクスコア上位（配点の内訳付き）・要確認件数の予測・未取込日（2026-12-20）の 6 種の質問すべてが 200 で応答し、安全フィルターによる遮断（Nova Lite で発生した要確認取引一覧・口座リスクスコア上位一覧の遮断）と `<response>` タグの残存は発生しなかった。回答の数値は Athena 上の marts（日次集計、2026-12-07 のスコア上位 5 口座、隔離理由別件数、2026-12-07 の予測値 55.57 件・異常判定・high 区分 3 口座）と一致し、口座 ID は伏字化されていた。未取込日は「データが存在しない」旨で回答された。Lambda の実行時間は 1 回あたり約 8〜17 秒で、処理期限（27 秒）内に収まった。
+  - 既知の制約：(1) 隔離理由別件数の回答で、理由ごとの件数の合計（12 件）を隔離件数として説明する場合がある（1 取引が複数の理由に該当するため、実際の隔離取引は 10 件）。(2) 要確認取引一覧の回答で、ツール結果に含まれない基準（例：「40 万円以上」）を補足として記述する場合がある。いずれも数値そのものはツール結果と一致しており、表現上の問題としてシステムプロンプトの改善候補とする。
+
 ---
 
 ## 6. Next Step
 
-Phase 1〜7 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A：PR #9・#10、6A：PR #11、7：PR #13）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。Phase 8（口座リスクスコア・要確認件数予測）は `feat/phase8-risk-scoring` で実装し dev 環境で検証済みであり、残作業は次のとおり。
+Phase 1〜8 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A：PR #9・#10、6A：PR #11、7：PR #13、8：PR #14）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。残作業は次のとおり。
 
-1. Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply し、エンドツーエンド検証を再実施する（Phase 7 の要確認取引一覧ツール・Phase 8 の口座リスクスコア上位一覧が Nova Lite の安全フィルターで遮断される事象、`<response>` タグの残存の解消確認を含む）。
+1. Phase 9（既定モデルの Claude Haiku 4.5 への切替）は dev 環境で検証済みのため、`feat/phase9-haiku45-model` を PR で main へマージする。Claude Haiku 5.5 がアカウントで利用可能になった場合（AWS サポートへの問い合わせ等）は、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ変更して plan / apply する。
 2. ポートフォリオの公開終了時、または長期間利用しない場合は、`docs/basic_design.md` 9.5 節の手順で `terraform destroy` を実施する（実行前に変更内容・費用の確認と承認を得る）。
 3. 開発完了時に、`AGENTS.md` の「開発期臨時例外」（`feat/*` ブランチへの確認なしプッシュ）を利用者が削除する。
 4. 改善候補（リモートバックエンド・GitHub OIDC、SNS トピックの分割、本番相当環境の追加）は `docs/basic_design.md` 10.2 節を参照。
@@ -165,7 +171,7 @@ Phase 1〜7 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A�
   - セキュリティグループおよび IAM ロールの `description` は AWS 仕様により ASCII 文字のみ受け付けるため英語表記とし、日本語の説明はコメントに記載する。
   - VPC 内 Lambda の ENI 解放待ちにより、`terraform destroy` 時のセキュリティグループ・サブネット削除に 20〜40 分程度を要する場合がある（手順は `docs/basic_design.md` 9.5 節に記載）。
   - 東京リージョンでは `anthropic.claude-3-haiku-20240307-v1:0` が提供終了（利用規約同意不可）となったため、既定モデルを推論プロファイル `jp.anthropic.claude-haiku-5-5`（東京・大阪のみへルーティング）へ変更した。IAM は推論プロファイル ARN と、`bedrock:InferenceProfileArn` 条件付きのルーティング先基盤モデル ARN のみに限定する。Claude Haiku 5.5 は temperature 指定を受け付けないため、Converse 呼び出しでは指定しない。
-  - 2026-12-19 の実機検証で、当該アカウントは Anthropic モデルの初回利用申請（ユースケース登録）が未提出のため Converse が `AccessDeniedException` となった。承認までの暫定措置として dev 環境の既定モデルを `apac.amazon.nova-lite-v1:0` とする。本プロファイルは東京・大阪に加えシドニー・ムンバイ・ソウル・シンガポールへルーティングされ得るため、推論処理が日本国外で行われる可能性がある（模擬データのみを扱う dev 環境では許容）。承認後は `bedrock_model_id = "jp.anthropic.claude-haiku-5-5"` に戻して plan / apply する。IAM はプロファイルのルーティング先を data source から動的取得するため、モデル切替時の修正は不要。
+  - 2026-12-19 の実機検証で、当該アカウントは Anthropic モデルの初回利用申請（ユースケース登録）が未提出のため Converse が `AccessDeniedException` となった。承認までの暫定措置として dev 環境の既定モデルを `apac.amazon.nova-lite-v1:0` とする。本プロファイルは東京・大阪に加えシドニー・ムンバイ・ソウル・シンガポールへルーティングされ得るため、推論処理が日本国外で行われる可能性がある（模擬データのみを扱う dev 環境では許容）。承認後は `bedrock_model_id = "jp.anthropic.claude-haiku-5-5"` に戻して plan / apply する（2026-12-21 の調査で、利用申請は提出済みであり新しいモデルがアカウント単位で利用不可であることが判明したため、Phase 9 で Claude Haiku 4.5 へ切り替えた）。IAM はプロファイルのルーティング先を data source から動的取得するため、モデル切替時の修正は不要。
   - 同検証の追加調査（ApplyGuardrail の INPUT / OUTPUT 比較）で、日本語の氏名・電話番号は OUTPUT 評価では正しく検出・マスキングされる一方、INPUT 評価では ANONYMIZE 系の PII が評価対象外となっていた（BLOCK 系のみ評価）ことを確認した。原因は言語ではなく入出力別アクション未指定によるものであり、AWS プロバイダーを 6.x へ更新したうえで全 PII 種別・正規表現に `input_action` / `output_action` を明示した。
   - 日本語のプロンプトインジェクションは Classic 階層の PROMPT_ATTACK フィルターでは検知されなかったため、コンテンツフィルターを多言語対応の Standard 階層（`tier_config`）へ移行した。Standard 階層はクロスリージョン評価が前提のため Guardrail プロファイル `apac.guardrail.v1:0` を指定しており、評価処理は日本国外の APAC リージョン（ソウル・ムンバイ・シンガポール・シドニー）で行われる場合がある。IAM の `bedrock:ApplyGuardrail` は Guardrail 本体と全ルーティング先のプロファイル ARN に限定する。
   - Guardrail 本体の変更時は `replace_triggered_by` により固定バージョンを再発行し、Lambda の `GUARDRAIL_VERSION` も追従させる（旧バージョンを参照し続ける事故の防止）。

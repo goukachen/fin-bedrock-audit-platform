@@ -30,7 +30,7 @@
 | `availability_zones` | `list(string)` | `["ap-northeast-1a", "ap-northeast-1c"]` | （記載なし・既定値） | プライベートサブネットを配置するアベイラビリティゾーン一覧 |
 | `private_subnet_cidrs` | `list(string)` | `["10.0.1.0/24", "10.0.2.0/24"]` | （記載なし・既定値） | プライベートサブネットの IPv4 CIDR ブロック一覧 |
 | `enable_private_endpoints` | `bool` | `false` | `false` | 有料の Interface Endpoint（Bedrock Runtime・SNS・Athena の 3 サービス、1 AZ 配置）を有効化するフラグ（既定値 false、Bedrock 連携のデモ実施時のみ一時的に true とし終了後に false へ戻す） |
-| `bedrock_model_id` | `string` | `"apac.amazon.nova-lite-v1:0"` | `"apac.amazon.nova-lite-v1:0"` | 会話 API が使用する低単価 Bedrock 推論プロファイル ID（Anthropic モデル利用申請の承認待ちの間は apac.amazon.nova-lite-v1:0 を暫定利用し、承認後に jp.anthropic.claude-haiku-5-5 へ戻す） |
+| `bedrock_model_id` | `string` | `"jp.anthropic.claude-haiku-4-5-20251001-v1:0"` | `"jp.anthropic.claude-haiku-4-5-20251001-v1:0"` | 会話 API が使用する低単価 Bedrock 推論プロファイル ID（当該アカウントでは Claude Haiku 5.5 が利用不可のため、国内推論の jp.anthropic.claude-haiku-4-5-20251001-v1:0 を既定とする） |
 | `enable_password_auth_flow` | `bool` | `true` | `true` | AWS CLI での動作検証用に Cognito の USER_PASSWORD_AUTH フローを許可するフラグ（dev 環境のみ true） |
 | `validator_layer_arns` | `list(string)` | `[]` | `[]` | 検証 Lambda に付与するレイヤー ARN 一覧（pyarrow を含む arm64 版 AWS SDK for pandas マネージドレイヤー ARN を terraform.tfvars で指定） |
 | `monthly_budget_limit_usd` | `string` | `"1.00"` | `"1.00"` | dev 環境の月額予算アラート上限（USD） |
@@ -41,7 +41,7 @@
 | 変数名 | 通常時 | 変更する場面 | 注意事項 |
 | :--- | :--- | :--- | :--- |
 | `enable_private_endpoints` | `false` | 会話 API のデモ・実機検証時のみ `true` | 時間課金（3 サービス × 1 AZ で約 $0.042／時）のため検証後は直ちに `false` で apply する。作成直後 1〜2 分は接続タイムアウトとなる場合がある |
-| `bedrock_model_id` | `"apac.amazon.nova-lite-v1:0"` | Anthropic モデルの利用承認後に `"jp.anthropic.claude-haiku-5-5"` | 許可モデルは bedrock モジュールの validation で限定。IAM の修正は不要 |
+| `bedrock_model_id` | `"jp.anthropic.claude-haiku-4-5-20251001-v1:0"` | Claude Haiku 5.5 が利用可能になった場合に `"jp.anthropic.claude-haiku-5-5"` | 許可モデルは bedrock モジュールの validation で限定。IAM の修正は不要 |
 | `validator_layer_arns` | `[]` | 検証 Lambda を実機で動かす場合 | 東京リージョン arm64 版 AWS SDK for pandas マネージドレイヤーの ARN（`arn:aws:lambda:ap-northeast-1:<AWS_ACCOUNT_ID>:layer:AWSSDKPandas-Python312-Arm64:<バージョン>` 形式）を AWS 公式ドキュメントから転記する。未指定の間は S3 イベント通知を作成しない |
 | `alert_email_addresses` | `[]` | アラートをメールで受信する場合 | 実在のメールアドレスはリポジトリにコミットしない。購読は受信者の確認操作で有効になる |
 | `force_destroy_buckets` | `true` | 削除時にデータを保護したい場合は `false` | `false` の場合、オブジェクトが残るバケットの削除に失敗する（[削除手順](basic_design.md#95-削除terraform-destroy手順) を参照） |
@@ -94,7 +94,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `project_name` | `string` | （必須） | `"fin-bedrock-audit"`（`project_name`） | Guardrail の命名および共通タグに使用するプロジェクト名 |
 | `environment` | `string` | （必須） | `"dev"`（`environment`） | デプロイ先環境名（例: dev, stg, prod） |
-| `default_model_id` | `string` | `"jp.anthropic.claude-haiku-5-5"` | `"apac.amazon.nova-lite-v1:0"`（`bedrock_model_id`） | 監査推論に使用する既定の Bedrock 推論プロファイル ID（FinOps 規約により低単価軽量モデルのみ許可。jp. 接頭辞は推論を日本国内リージョンに限定し、apac. 接頭辞は日本国外の APAC リージョンへルーティングされる場合がある） ※入力値検証あり |
+| `default_model_id` | `string` | `"jp.anthropic.claude-haiku-4-5-20251001-v1:0"` | `"jp.anthropic.claude-haiku-4-5-20251001-v1:0"`（`bedrock_model_id`） | 監査推論に使用する既定の Bedrock 推論プロファイル ID（FinOps 規約により低単価軽量モデルのみ許可。jp. 接頭辞は推論を日本国内リージョンに限定し、apac. 接頭辞は日本国外の APAC リージョンへルーティングされる場合がある） ※入力値検証あり |
 | `prompt_attack_filter_strength` | `string` | `"HIGH"` | 既定値 | プロンプトインジェクション（PROMPT_ATTACK）フィルターの入力側検知強度（無効化防止のため MEDIUM 以上のみ許可） ※入力値検証あり |
 | `content_filter_strength` | `string` | `"MEDIUM"` | 既定値 | 有害コンテンツ（ヘイト・侮辱・性的・暴力・不正行為）フィルターの入出力検知強度 ※入力値検証あり |
 | `misconduct_input_filter_strength` | `string` | `"LOW"` | 既定値 | 不正行為（MISCONDUCT）フィルターの入力側検知強度（AML・不正調査に関する正当な質問の誤遮断を避けるため既定は LOW。犯罪手口の指南は拒否トピックで遮断） ※入力値検証あり |

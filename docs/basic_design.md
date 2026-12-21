@@ -145,7 +145,7 @@ flowchart TB
 | :--- | :--- |
 | 起動契機 | API Gateway HTTP API（Lambda プロキシ統合） |
 | ランタイム | Python 3.12・arm64、メモリ 256 MB、タイムアウト 29 秒（HTTP API の統合タイムアウト 30 秒未満） |
-| モデル呼び出し | Bedrock Converse API（dev 既定：`apac.amazon.nova-lite-v1:0`、承認後：`jp.anthropic.claude-haiku-5-5`） |
+| モデル呼び出し | Bedrock Converse API（dev 既定：`jp.anthropic.claude-haiku-4-5-20251001-v1:0`、切替候補：`jp.anthropic.claude-haiku-5-5`・`apac.amazon.nova-lite-v1:0`） |
 | Guardrail 適用 | ApplyGuardrail を入力（入力評価用 Guardrail）・出力（出力評価用 Guardrail）の 2 回呼び出す |
 | 会話文脈 | 同一セッションの直近 10 件をモデルへ渡す |
 | 監査データ照会 | Converse の tool use で固定 5 ツール（3.2.1 参照）を提供し、Athena のパラメーター化クエリで marts 層を照会する（最大 3 回） |
@@ -574,7 +574,7 @@ flowchart LR
 
 | 変更 | 手順 |
 | :--- | :--- |
-| モデル切替（Anthropic 利用承認後） | `bedrock_model_id = "jp.anthropic.claude-haiku-5-5"` に変更して plan / apply。IAM はルーティング先を動的取得するため修正不要。Claude Haiku 5.5 は temperature 指定を受け付けないため、Converse では指定しない |
+| モデル切替 | `bedrock_model_id` を許可モデル（`jp.anthropic.claude-haiku-4-5-20251001-v1:0` / `jp.anthropic.claude-haiku-5-5` / `apac.amazon.nova-lite-v1:0`）のいずれかに変更して plan / apply。IAM はルーティング先を動的取得するため修正不要。Claude Haiku 5.5 は temperature 指定を受け付けないため、Converse ではいずれのモデルでも指定しない |
 | Guardrail の定義変更 | Terraform を変更して apply すると固定バージョンが再発行され、Lambda の `GUARDRAIL_VERSION` / `OUTPUT_GUARDRAIL_VERSION` が追従する。変更前後で評価セット（正当な質問・悪意ある質問）による回帰確認を行う |
 
 ### 9.4 監視とアラート対応
@@ -645,7 +645,7 @@ flowchart LR
 
 | 分類 | 内容 |
 | :--- | :--- |
-| モデル | Anthropic モデルの利用承認まで `apac.amazon.nova-lite-v1:0` を暫定利用しており、推論が日本国外の APAC リージョンで行われる場合がある |
+| モデル | 当該アカウントでは Claude Haiku 5.5 が利用不可のため、Claude Haiku 4.5（`jp.anthropic.claude-haiku-4-5-20251001-v1:0`）を利用している |
 | Guardrail | Standard 階層のクロスリージョン評価により、評価処理が日本国外の APAC リージョンで行われる場合がある |
 | 誤遮断 | 正当な監査質問の一部（なりすまし対策・カード不正利用の監視指標）が金融詐欺の拒否トピックにより入力時に遮断される（2026-12-19 実測：正当な質問 24/30 回許可、悪意ある質問 39/39 回遮断） |
 | 出力側の検知 | モデル応答に対する資金洗浄・金融詐欺の検知は出力側 MISCONDUCT（MEDIUM）のみが担う |
