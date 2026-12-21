@@ -126,9 +126,11 @@ fin-bedrock-audit-platform/
   - 既知の制約：(1) Nova Lite は、口座リスクスコアの上位一覧を配点の内訳付きで求める質問に対して安全フィルターで回答生成を遮断する場合がある（ツールの照会は成功しており、区分・件数を絞った質問では回答される）。(2) Lambda のコールドスタート直後は、未取込日判定のための追加照会が制限時間に達し、時間超過の案内となる場合がある（再実行で解消）。(3) Nova Lite の応答に `<response>` タグが残る場合がある（表示上の問題であり、Anthropic モデルへの切替後に再確認する）。
   - 検証時の会話履歴（検証用 `sub`）は DynamoDB の TTL により 30 日で自動削除される。
 
-### Phase 9（追加）｜`feat/phase9-haiku45-model` `[実装済み・未検証]`
+### Phase 9（追加）｜`feat/phase9-haiku45-model` `[検証済み]`
 - [x] **9A**：既定モデルを Claude Haiku 4.5 の国内推論プロファイル `jp.anthropic.claude-haiku-4-5-20251001-v1:0` へ変更（bedrock モジュールの許可モデルへ追加し、モジュール・dev 環境の既定値を変更。Claude Haiku 5.5・Nova Lite は切替候補として許可モデルに残す）※ 2026-12-21 の調査で、当該アカウントは Anthropic の初回利用申請（ユースケース登録）が提出済みで、`GetFoundationModelAvailability` も `AUTHORIZED` を返す一方、Converse は Claude Haiku 5.5・Sonnet 5.5・Sonnet 5・Opus 4.8 に対して「is not available for this account」の `AccessDeniedException` となり、Claude Haiku 4.5・Sonnet 4.6 は正常に応答することを確認した。新しいモデルに対するアカウント単位の提供制限と判断し、利用申請の承認待ちではないことが判明したため、国内推論で利用可能な Haiku 4.5 へ切り替える
-- [ ] **9B**：dev 環境への apply と、エンドツーエンド検証（Phase 7 の要確認取引一覧・Phase 8 の口座リスクスコア上位一覧が Nova Lite の安全フィルターで遮断された事象、`<response>` タグ残存の解消確認を含む）
+- [x] **9B**：dev 環境への apply（0 追加・3 変更・0 削除。会話 API の IAM ポリシーの対象を Haiku 4.5 の推論プロファイルと東京・大阪の基盤モデルへ変更、Lambda の環境変数 `BEDROCK_MODEL_ID`、共通パッケージのため両 Lambda の `source_code_hash`）、Interface Endpoint の一時有効化（約 10 分）によるエンドツーエンド検証を実施し、検証後に Endpoint を無効化（4 削除、事後の plan で差分なし）した（2026-12-21）
+  - 検証結果：Phase 8 と同様に、検証用の `sub` クレームを付与した API Gateway 形式のイベントで会話 API Lambda を直接呼び出した。日次集計・要確認取引一覧・隔離理由別件数・口座リスクスコア上位（配点の内訳付き）・要確認件数の予測・未取込日（2026-12-20）の 6 種の質問すべてが 200 で応答し、安全フィルターによる遮断（Nova Lite で発生した要確認取引一覧・口座リスクスコア上位一覧の遮断）と `<response>` タグの残存は発生しなかった。回答の数値は Athena 上の marts（日次集計、2026-12-07 のスコア上位 5 口座、隔離理由別件数、2026-12-07 の予測値 55.57 件・異常判定・high 区分 3 口座）と一致し、口座 ID は伏字化されていた。未取込日は「データが存在しない」旨で回答された。Lambda の実行時間は 1 回あたり約 8〜17 秒で、処理期限（27 秒）内に収まった。
+  - 既知の制約：(1) 隔離理由別件数の回答で、理由ごとの件数の合計（12 件）を隔離件数として説明する場合がある（1 取引が複数の理由に該当するため、実際の隔離取引は 10 件）。(2) 要確認取引一覧の回答で、ツール結果に含まれない基準（例：「40 万円以上」）を補足として記述する場合がある。いずれも数値そのものはツール結果と一致しており、表現上の問題としてシステムプロンプトの改善候補とする。
 
 ---
 
@@ -136,7 +138,7 @@ fin-bedrock-audit-platform/
 
 Phase 1〜8 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A：PR #9・#10、6A：PR #11、7：PR #13、8：PR #14）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。残作業は次のとおり。
 
-1. Phase 9（既定モデルの Claude Haiku 4.5 への切替）を dev 環境へ apply し、エンドツーエンド検証を実施する。Claude Haiku 5.5 がアカウントで利用可能になった場合（AWS サポートへの問い合わせ等）は、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ変更して plan / apply する。
+1. Phase 9（既定モデルの Claude Haiku 4.5 への切替）は dev 環境で検証済みのため、`feat/phase9-haiku45-model` を PR で main へマージする。Claude Haiku 5.5 がアカウントで利用可能になった場合（AWS サポートへの問い合わせ等）は、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ変更して plan / apply する。
 2. ポートフォリオの公開終了時、または長期間利用しない場合は、`docs/basic_design.md` 9.5 節の手順で `terraform destroy` を実施する（実行前に変更内容・費用の確認と承認を得る）。
 3. 開発完了時に、`AGENTS.md` の「開発期臨時例外」（`feat/*` ブランチへの確認なしプッシュ）を利用者が削除する。
 4. 改善候補（リモートバックエンド・GitHub OIDC、SNS トピックの分割、本番相当環境の追加）は `docs/basic_design.md` 10.2 節を参照。
