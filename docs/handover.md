@@ -140,7 +140,7 @@ Phase 1〜8 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A�
 
 1. Phase 9（既定モデルの Claude Haiku 4.5 への切替）は dev 環境で検証済みのため、`feat/phase9-haiku45-model` を PR で main へマージする。Claude Haiku 5.5 がアカウントで利用可能になった場合（AWS サポートへの問い合わせ等）は、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ変更して plan / apply する。
 2. ポートフォリオの公開終了時、または長期間利用しない場合は、`docs/basic_design.md` 9.5 節の手順で `terraform destroy` を実施する（実行前に変更内容・費用の確認と承認を得る）。
-3. 開発完了時に、`AGENTS.md` の「開発期臨時例外」（`feat/*` ブランチへの確認なしプッシュ）を利用者が削除する。
+3. 開発完了時に、`AGENTS.md` の「開発期間中の暫定例外」（`feat/*` ブランチへの確認なしプッシュ）を利用者が削除する。
 4. 改善候補（リモートバックエンド・GitHub OIDC、SNS トピックの分割、本番相当環境の追加）は `docs/basic_design.md` 10.2 節を参照。
 5. 次フェーズの改善候補として、Phase 9B で確認した回答表現の問題に対応する。システムプロンプトに「1 取引が複数の隔離理由に該当する場合があるため、理由別件数の合計を隔離件数として説明しない」「ツール結果に含まれない数値基準を補足しない」旨の指示を追加し、単体テストと dev 環境での再検証を行う。完了条件は、隔離理由別件数・要確認取引一覧を問う評価用の質問（各 5 件程度。質問文と期待する回答の要点を `docs/` 配下に記録する）で、理由別件数の合計を隔離件数とする説明と、ツール結果に含まれない数値基準の補足がいずれも 0 件であることとする。
 
@@ -152,7 +152,7 @@ Phase 1〜8 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A�
   - 【dbt-athena（Phase 6）】Athena での実行はリポジトリ直下で、環境変数 `DBT_ATHENA_RESULTS_BUCKET`（`terraform -chdir=infra/envs/dev output -raw athena_results_bucket_id`）を設定し、`UV_PROJECT_ENVIRONMENT` に `.venv-athena` の絶対パスを指定して `uv run --python 3.12 --group dbt --group athena python scripts/run_dbt.py --skip-lake build --target athena` を実行する。dbt-athena の依存ライブラリ mmh3 が Python 3.14 用ホイールを提供しないため、メインの仮想環境とは分離している（CI では `athena` グループを導入しない）。
   - 【dbt-athena の注意点】DuckDB と Athena で挙動が異なる関数・型は必ず `macros/cross_db.sql` のマクロ経由で記述すること。Athena ではタイムゾーン付き timestamp を timestamp へ cast すると UTC 換算になる。processed / quarantine テーブルのパーティション射影の上限は、UTC 基準の `NOW` では JST 0〜9 時に取り込んだ当日分が参照できないため `NOW+1DAYS` としている（2026-12-21 apply 済み）。`dbt/` 配下のデータは 30 日で削除されるがテーブル定義は残るため、期限後は再度 `dbt build --target athena` を実行する。OpenCSVSerde は空欄を NULL ではなく空文字として返す。
   - 【dev 環境の状態（2026-12-21 時点）】`terraform.tfvars`（Git 管理対象外）に `validator_layer_arns`（AWS SDK for pandas arm64 版マネージドレイヤー v33）を設定済みで、raw バケットへの `daily_transactions_*.csv` 配置により検証 Lambda が自動起動する。raw / processed / quarantine に 2026-11-09〜2026-12-08 分（30 取込日）の模擬データ、Glue の `<prefix>_staging` / `<prefix>_marts` に dbt の出力が存在する（いずれも 30 日で自動削除）。
-  - 【中国語混入チェック（Phase 5A）】ローカルゲートは 7 項目となり、7 項目目で README・docs・コード・IaC・dbt・CI 定義に含まれる「cp932（JIS X 0208 および Windows-31J 拡張）で符号化できない CJK 統合漢字」を検出する。簡体字固有の字形は検出できるが、日本語と字形が共通する漢字は判別できないためレビューで補完する。`AGENTS.md` は開発者向け規約のため対象外。テストで簡体字を扱う場合はソースに直接記述せず Unicode エスケープで表現すること。
+  - 【中国語混入チェック（Phase 5A）】ローカルゲートは 7 項目となり、7 項目目で README・docs・コード・IaC・dbt・CI 定義・開発運用規約（`AGENTS.md`・`.agents/`）に含まれる「cp932（JIS X 0208 および Windows-31J 拡張）で符号化できない CJK 統合漢字」を検出する。簡体字固有の字形は検出できるが、日本語と字形が共通する漢字は判別できないためレビューで補完する。テストで簡体字を扱う場合はソースに直接記述せず Unicode エスケープで表現すること。
   - 【CI 品質ゲート（Phase 4B）】必須チェック名は `quality-gate` と `iac-scan` で、ブランチ保護が名称で参照するためジョブ名を変更しないこと。必須チェックはドキュメントのみの PR でも結果を報告する必要があるため、`paths` フィルタを設定しない。`.terraform.lock.hcl` は未コミットのため、CI の `terraform init` は制約範囲内の最新プロバイダーを取得する（validate 用途として許容）。
   - 【Trivy の除外方針】除外は `.trivyignore` の一括指定ではなく、該当リソース直前のインラインコメント（`#trivy:ignore:<チェック ID>`）に理由を併記して行う。現在の除外は AWS-0132（SSE-S3・CMK 不使用）、AWS-0095（Budgets 発行のため SNS トピック非暗号化）、AWS-0090（S3 バージョニング）、AWS-0024（DynamoDB PITR）、AWS-0178（VPC フローログ）の 5 種で、いずれも FinOps 方針に基づく dev 環境の意図的なトレードオフである。S3 パブリックアクセス遮断の欠落、IAM のワイルドカード権限、セキュリティグループの 0.0.0.0/0 インバウンドは除外禁止とする。
   - 【本番相当環境の追加時】上記の除外は環境を区別しないため、本番相当環境では `enable_versioning` / `enable_pitr` を true とし、値に応じた除外（`#trivy:ignore:<ID>[attr=value]`）または変数の validation で無効のまま通過しないようにすること。取込元データ（raw 層）にはバージョニングに加え、監査証跡としての S3 Object Lock の採用を検討する。
