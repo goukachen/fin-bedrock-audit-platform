@@ -170,3 +170,39 @@ models:
           - accepted_values:
               arguments:
                 values: ["high", "medium", "low"]
+
+  - name: mart_daily_risk_forecast
+    description: >-
+      要確認取引件数のベースライン予測（取込パーティション日付単位）。直前の取込日（最大 risk_history_window 日）の
+      移動平均を予測値、標本標準偏差を通常の変動幅として実績との偏差を算出し、異常日を判定する。
+      単純な移動平均であり、季節性・傾向は考慮しない。
+    columns:
+      - name: partition_date
+        description: 取込パーティション日付
+        data_tests:
+          - not_null
+          - unique
+      - name: flagged_count
+        description: 要確認取引件数の実績（mart_daily_compliance_summary 由来）
+        data_tests:
+          - not_null
+      - name: history_days
+        description: 予測に用いた直前の取込日数（最大 risk_history_window）
+      - name: baseline_flagged_count
+        description: 予測値（直前の取込日の要確認取引件数の平均。履歴がない場合は NULL）
+      - name: baseline_stddev
+        description: 直前の取込日の要確認取引件数の標本標準偏差（履歴 2 日未満の場合は NULL）
+      - name: deviation
+        description: 偏差（実績 − 予測値）
+      - name: is_anomalous
+        description: 異常日フラグ（履歴 risk_history_min_days 日以上かつ |偏差| が標準偏差の 2 倍超、標準偏差 0 の場合は偏差 ≠ 0）
+        data_tests:
+          - not_null
+      - name: next_day_forecast_flagged_count
+        description: 翌取込日の予測値（当日を含む直近 risk_history_window 取込日の平均）
+        data_tests:
+          - not_null
+      - name: high_risk_account_count
+        description: 当日のリスク区分 high の口座数
+        data_tests:
+          - not_null
