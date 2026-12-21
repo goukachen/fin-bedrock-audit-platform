@@ -113,3 +113,96 @@ models:
         data_tests:
           - not_null
           - positive_value
+
+  - name: mart_account_risk_scores
+    description: >-
+      口座リスクスコア（取込パーティション日付 × 口座 ID）。リスクフラグ該当の有無による加点と、
+      同一口座の直前の取込日（最大 risk_history_window 件）に対する当日合計金額の乖離（z スコア）による
+      加点を合計した 0〜100 点の指標。要確認口座の優先順位付けを目的とし、不正の確定を意味しない。
+      配点・区分の閾値は dbt_project.yml の vars で管理する。
+    columns:
+      - name: partition_date
+        description: 取込パーティション日付
+        data_tests:
+          - not_null
+      - name: account_id
+        description: 口座 ID
+        data_tests:
+          - not_null
+      - name: tx_count
+        description: 当日の取引件数
+      - name: total_amount_jpy
+        description: 当日の合計取引金額（円）
+      - name: high_value_count
+        description: 当日の高額取引件数
+      - name: late_night_count
+        description: 当日の深夜帯取引件数
+      - name: frequent_account_count
+        description: 当日の頻回取引フラグ該当件数
+      - name: pii_suspected_count
+        description: 当日の個人情報混入疑い件数
+      - name: history_days
+        description: z スコアの算出に用いた直前の取込日数（当該口座に取引があった日、最大 risk_history_window）
+      - name: history_avg_amount_jpy
+        description: 直前の取込日における日次合計金額の平均（円）
+      - name: history_stddev_amount_jpy
+        description: 直前の取込日における日次合計金額の標本標準偏差（円）
+      - name: amount_zscore
+        description: 当日合計金額の z スコア（履歴が risk_history_min_days 件未満、または標準偏差 0 の場合は NULL）
+      - name: high_value_points
+        description: 高額取引の配点（該当時 risk_points_high_value）
+      - name: late_night_points
+        description: 深夜帯取引の配点（該当時 risk_points_late_night）
+      - name: frequent_account_points
+        description: 頻回取引の配点（該当時 risk_points_frequent_account）
+      - name: pii_suspected_points
+        description: 個人情報混入疑いの配点（該当時 risk_points_pii_suspected）
+      - name: amount_deviation_points
+        description: 金額乖離の配点（z スコア 0〜risk_zscore_cap を 0〜risk_points_amount_deviation_max 点へ線形換算）
+      - name: risk_score
+        description: リスクスコア（各配点の合計、上限 100）
+        data_tests:
+          - not_null
+      - name: risk_level
+        description: リスク区分（high：risk_level_high_min 以上、medium：risk_level_medium_min 以上、low：それ未満）
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["high", "medium", "low"]
+
+  - name: mart_daily_risk_forecast
+    description: >-
+      要確認取引件数のベースライン予測（取込パーティション日付単位）。直前の取込日（最大 risk_history_window 日）の
+      移動平均を予測値、標本標準偏差を通常の変動幅として実績との偏差を算出し、異常日を判定する。
+      単純な移動平均であり、季節性・傾向は考慮しない。
+    columns:
+      - name: partition_date
+        description: 取込パーティション日付
+        data_tests:
+          - not_null
+          - unique
+      - name: flagged_count
+        description: 要確認取引件数の実績（mart_daily_compliance_summary 由来）
+        data_tests:
+          - not_null
+      - name: history_days
+        description: 予測に用いた直前の取込日数（最大 risk_history_window）
+      - name: baseline_flagged_count
+        description: 予測値（直前の取込日の要確認取引件数の平均。履歴がない場合は NULL）
+      - name: baseline_stddev
+        description: 直前の取込日の要確認取引件数の標本標準偏差（履歴 2 日未満の場合は NULL）
+      - name: deviation
+        description: 偏差（実績 − 予測値）
+      - name: is_anomalous
+        description: 異常日フラグ（履歴 risk_history_min_days 日以上かつ |偏差| が標準偏差の 2 倍超、標準偏差 0 の場合は偏差 ≠ 0）
+        data_tests:
+          - not_null
+      - name: next_day_forecast_flagged_count
+        description: 翌取込日の予測値（当日を含む直近 risk_history_window 取込日の平均）
+        data_tests:
+          - not_null
+      - name: high_risk_account_count
+        description: 当日のリスク区分 high の口座数
+        data_tests:
+          - not_null

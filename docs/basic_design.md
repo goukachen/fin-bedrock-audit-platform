@@ -4,7 +4,7 @@
 | :--- | :--- |
 | システム名 | `fin-bedrock-audit-platform` |
 | 対象環境 | dev（AWS 東京リージョン `ap-northeast-1`） |
-| 版数 | 1.0（Phase 1〜4 の実装・実機検証結果を反映） |
+| 版数 | 1.1（Phase 8 の口座リスクスコア・要確認件数予測を反映） |
 | 関連文書 | [`README.md`](../README.md)、[`parameter_sheet.md`](parameter_sheet.md)、[`handover.md`](handover.md) |
 
 ---
@@ -33,7 +33,7 @@
 | No | 業務 | 概要 |
 | :--- | :--- | :--- |
 | 1 | 取引データの取込・品質検証 | 日次取引 CSV を検証し、正常データを分析用 Parquet へ変換、異常データを理由付きで隔離する |
-| 2 | 監査向け集計 | 取込日単位の件数突合と、取引単位のリスクフラグ（要確認取引の抽出）を提供する |
+| 2 | 監査向け集計 | 取込日単位の件数突合、取引単位のリスクフラグ（要確認取引の抽出）、口座リスクスコア（要確認口座の優先順位付け）と要確認件数のベースライン予測を提供する |
 | 3 | 監査問い合わせ | 監査担当者が生成 AI に AML・不正調査等の質問を行う。個人情報保護とプロンプトインジェクション防御を強制する |
 
 ### 1.2 利用者
@@ -148,7 +148,7 @@ flowchart TB
 | モデル呼び出し | Bedrock Converse API（dev 既定：`apac.amazon.nova-lite-v1:0`、承認後：`jp.anthropic.claude-haiku-5-5`） |
 | Guardrail 適用 | ApplyGuardrail を入力（入力評価用 Guardrail）・出力（出力評価用 Guardrail）の 2 回呼び出す |
 | 会話文脈 | 同一セッションの直近 10 件をモデルへ渡す |
-| 監査データ照会 | Converse の tool use で固定 3 ツール（3.2.1 参照）を提供し、Athena のパラメーター化クエリで marts 層を照会する（最大 3 回） |
+| 監査データ照会 | Converse の tool use で固定 5 ツール（3.2.1 参照）を提供し、Athena のパラメーター化クエリで marts 層を照会する（最大 3 回） |
 | タイムアウト予算 | リクエスト全体の処理期限を 27 秒（Lambda の残り時間 − 2 秒の方が短い場合はそちら）とする。ApplyGuardrail は 1 回最大 5 秒（接続 2 秒＋読取 3 秒）、Converse は 1 回最大 12 秒（接続 2 秒＋読取 10 秒）、Athena API は 1 回最大 2 秒（接続 1 秒＋読取 1 秒）で、いずれも再試行なし。各 Converse 呼び出しの前に「Converse 最悪所要時間 12 秒＋出力 Guardrail・保存の確保時間 6 秒」が残っていることを確認し、照会ツールには残り時間からその分を差し引いた時間（上限 8 秒）のみを与える |
 
 **API 仕様**
@@ -177,10 +177,13 @@ Guardrail による遮断は業務上の正常系として `200`・`"blocked": t
 | `get_daily_compliance_summary` | `mart_daily_compliance_summary` | `date`：`YYYY-MM-DD` 形式かつ実在日 | 取込件数・正常件数・隔離件数・隔離率・合計金額・各フラグ件数 |
 | `list_flagged_transactions` | `mart_transaction_risk_flags` | `date`、`flag_type`：any / high_value / late_night / frequent_account / pii_suspected、`limit`：1〜20 の整数（既定 10） | 取引 ID、伏字化した口座 ID（末尾 3 桁のみ表示）、金額、取引先名、取引日時（JST）、各フラグ、該当件数 |
 | `get_quarantine_reason_summary` | `mart_quarantine_reason_summary` | `date` | 隔離理由別の件数・当日の隔離取引に占める割合 |
+| `get_account_risk_ranking` | `mart_account_risk_scores` | `date`、`min_level`：high / medium / low（既定 medium、指定区分以上を抽出）、`limit`：1〜20 の整数（既定 10） | 当日のスコアの有無（`found`。0 件時のみ当日の行数を追加照会して未取込日と区別し、2 回の照会の合計はツール 1 回分の制限時間内に収める）、伏字化した口座 ID、リスクスコア、区分、配点の内訳、取引件数、合計金額、該当口座数、スコアが不正の確定を意味しない旨の注記 |
+| `get_risk_forecast` | `mart_daily_risk_forecast` | `date` | 指定日を最終日とする直近 7 取込日（昇順）の実績・予測値・標準偏差・偏差・異常判定・high 区分の口座数、翌取込日の予測値。指定日の行がない場合は該当データなし |
 
 - モデルには SQL を生成させない。クエリは固定文字列とし、抽出条件の列名は列挙値と列名の対応表からのみ選択し、`LIMIT` は検証済みの整数のみを埋め込む。日付は `ExecutionParameters` で渡す（Athena の仕様により単一引用符で囲んだ文字列リテラルとして渡し、値は日付形式に限定する）。
 - 未定義のツール名・引数、形式不正の値は Athena を呼び出さずにエラー結果として返し、モデルが利用者へ説明できるようにする。
-- 備考欄（`memo`）は照会・返却しない。
+- 備考欄（`memo`）は照会・返却しない。口座リスクスコア・予測のツールは集計値のみを返し、取引 ID・取引先名・取引日時を照会しない。
+- 区分条件（`risk_level IN (...)`）は列挙値と区分値の対応表（`RISK_LEVEL_FILTERS`）の固定値のみを埋め込む。
 - 1 回の応答で実行するツールは 3 件まで、tool use の往復は 3 回までとする。いずれもモデルの要求ごとに必ず結果（エラーを含む）を返し、Converse の制約（toolUse と toolResult の対応）を満たす。
 - 照会結果は会話履歴へ保存しない。最終回答には出力評価用 Guardrail を適用し、マスキング後の本文のみを保存する。
 - 照会はスキャン量上限付きワークグループで実行する。期限内に完了しない照会は、停止の呼び出しが期限内に収まる場合のみ停止する（収まらない場合もスキャン量上限により課金は抑止される）。
@@ -220,7 +223,7 @@ Guardrail による遮断は業務上の正常系として `200`・`"blocked": t
 | dbt 出力用データベース | `<prefix>_staging` / `<prefix>_marts` を Terraform で作成し、dbt-athena はテーブル・ビューの作成のみを行う。destroy 時はデータベースごと削除される |
 | Athena Workgroup | 1 クエリあたりスキャン量上限 100 MiB、クエリ結果は専用バケットの `query-results/` に SSE-S3 で保存し 7 日で削除、Workgroup 設定の上書きを禁止 |
 | dbt | target `local` は DuckDB アダプターでローカルデータレイク（`data/lake/`）を、target `athena` は dbt-athena で上記 Glue テーブルを参照する。staging はビュー、marts はテーブルとして作成し、Athena のテーブルデータは結果バケットの `dbt/` 配下に保存して 30 日で削除する |
-| 会話 API からの照会 | 会話 API Lambda は marts 層の 3 テーブルのみを照会する。Athena は呼び出し元の権限で Glue・S3 を参照するため、Lambda には該当テーブルの `glue:Get*` と `dbt/` 配下の読み取り、`query-results/` の読み書きを付与する |
+| 会話 API からの照会 | 会話 API Lambda は marts 層の 5 テーブルのみを照会する。Athena は呼び出し元の権限で Glue・S3 を参照するため、Lambda には該当テーブルの `glue:Get*` と `dbt/` 配下の読み取り、`query-results/` の読み書きを付与する |
 | アダプター差異の吸収 | DuckDB と Athena（Trino）で異なる関数・型の扱いは `macros/cross_db.sql` のディスパッチマクロで切り替える。特に Athena ではタイムゾーン付き timestamp を timestamp へ cast すると UTC 換算になるため、JST の壁時計時刻は文字列化を経由して生成し、回帰テスト `assert_jst_wall_clock_preserved` で検証する |
 
 ### 3.5 監視・通知
@@ -383,6 +386,9 @@ flowchart LR
     S3 --> M2
     M1 --> M2
     S3 --> M3["mart_quarantine_reason_summary"]
+    M1 --> M4["mart_account_risk_scores"]
+    M2 --> M5["mart_daily_risk_forecast"]
+    M4 --> M5
 ```
 
 | モデル | 粒度 | 主な列 |
@@ -393,6 +399,8 @@ flowchart LR
 | `mart_transaction_risk_flags` | 取引 | `is_high_value`、`is_late_night`、`is_frequent_account`、`is_pii_suspected`、`risk_flag_count`（0〜4）、`is_flagged` |
 | `mart_daily_compliance_summary` | 取込パーティション日付 | `source_row_count`、`processed_count`、`quarantined_count`、`quarantine_rate`、`total_amount_jpy`、各フラグ件数、`flagged_count` |
 | `mart_quarantine_reason_summary` | 取込パーティション日付 × 隔離理由 | `quarantine_reason`（「 / 」区切りを分解した 1 件）、`quarantined_count`、`quarantined_tx_share`（当日の隔離取引に占める割合） |
+| `mart_account_risk_scores` | 取込パーティション日付 × 口座 ID | `tx_count`、`total_amount_jpy`、各フラグ該当件数、`history_days`、`amount_zscore`、各配点（`*_points`）、`risk_score`（0〜100）、`risk_level`（high / medium / low） |
+| `mart_daily_risk_forecast` | 取込パーティション日付 | `flagged_count`、`history_days`、`baseline_flagged_count`、`baseline_stddev`、`deviation`、`is_anomalous`、`next_day_forecast_flagged_count`、`high_risk_account_count` |
 
 **リスクフラグの判定規則**（閾値は `dbt_project.yml` の vars で管理）
 
@@ -405,7 +413,21 @@ flowchart LR
 
 フラグは要確認取引の抽出を目的とし、不正の確定を意味しない。
 
-**データテスト**：`not_null`、`unique`、`accepted_values`、独自テスト `positive_value`、件数突合テスト `assert_daily_row_count_reconciliation`（取込日ごとに「取込件数 = 正常件数 + 隔離件数」を検査）、JST 変換の回帰テスト `assert_jst_wall_clock_preserved`、隔離理由別集計の一意性テスト `assert_quarantine_reason_summary_unique`・日付単位の整合性テスト `assert_quarantine_reason_covers_all` の計 29 件。
+**口座リスクスコアの算出規則**（配点・閾値は `dbt_project.yml` の vars で管理）
+
+| 構成要素 | 配点 |
+| :--- | :--- |
+| 高額取引 | 当日に 1 件以上該当で 20 点 |
+| 深夜帯取引 | 当日に 1 件以上該当で 15 点 |
+| 頻回取引 | 当日に該当で 20 点 |
+| 個人情報混入疑い | 当日に 1 件以上該当で 15 点 |
+| 金額乖離 | 当日の合計金額の z スコア（同一口座の直前の取込日（当該口座に取引があった日、最大 7 件）における日次合計金額の平均・標本標準偏差に対する値）を 0〜3 の範囲で 0〜30 点に線形換算。履歴 3 件未満または標準偏差 0 の場合は 0 点 |
+
+合計（上限 100 点）が 60 点以上を high、30 点以上を medium、それ未満を low とする。スコアは要確認口座の優先順位付けを目的とし、不正の確定を意味しない。
+
+**要確認件数のベースライン予測**：直前 7 取込日の要確認取引件数の平均を予測値、標本標準偏差を通常の変動幅とする。直前の履歴が 3 日以上あり、|実績 − 予測値| が標準偏差の 2 倍を超える日（標準偏差 0 の場合は偏差が 0 以外の日）を異常日とする。当日を含む直近 7 取込日の平均を翌取込日の予測値とする。
+
+**データテスト**：`not_null`、`unique`、`accepted_values`、独自テスト `positive_value`、件数突合テスト `assert_daily_row_count_reconciliation`（取込日ごとに「取込件数 = 正常件数 + 隔離件数」を検査）、JST 変換の回帰テスト `assert_jst_wall_clock_preserved`、隔離理由別集計の一意性テスト `assert_quarantine_reason_summary_unique`・日付単位の整合性テスト `assert_quarantine_reason_covers_all`、口座リスクスコアの整合性テスト `assert_account_risk_score_consistent`（範囲・配点合計・区分・重複）・件数整合性テスト `assert_account_risk_scores_cover_all_transactions`、予測値の再計算による整合性テスト `assert_daily_risk_forecast_consistent` の計 43 件。
 
 ---
 
@@ -433,7 +455,7 @@ flowchart LR
 | ロール | 許可内容 |
 | :--- | :--- |
 | 検証 Lambda | raw バケットの `GetObject`、processed バケットの `GetObject`・`PutObject`・`ListBucket`（出力済みファイルの存在確認による冪等性チェック）、quarantine バケットの `PutObject`、自関数のロググループへの書き込み、VPC 内 ENI 操作 |
-| 会話 API Lambda | 会話履歴テーブルの `PutItem`・`Query`、推論プロファイル ARN および当該プロファイル経由に限定した基盤モデル ARN への `InvokeModel`、2 つの Guardrail と Guardrail プロファイル ARN への `ApplyGuardrail`、アラートトピックへの `Publish`、自関数のロググループへの書き込み、VPC 内 ENI 操作、照会ツール用にスキャン量上限付きワークグループへの `StartQueryExecution`・`GetQueryExecution`・`GetQueryResults`・`StopQueryExecution`、marts 層の Glue カタログ・データベース・参照対象 3 テーブルへの `GetDatabase`・`GetTable`・`GetPartitions`、Athena 結果バケットの `GetBucketLocation`・プレフィックス条件付き `ListBucket`・`dbt/` 配下の `GetObject`・`query-results/` 配下の読み書き |
+| 会話 API Lambda | 会話履歴テーブルの `PutItem`・`Query`、推論プロファイル ARN および当該プロファイル経由に限定した基盤モデル ARN への `InvokeModel`、2 つの Guardrail と Guardrail プロファイル ARN への `ApplyGuardrail`、アラートトピックへの `Publish`、自関数のロググループへの書き込み、VPC 内 ENI 操作、照会ツール用にスキャン量上限付きワークグループへの `StartQueryExecution`・`GetQueryExecution`・`GetQueryResults`・`StopQueryExecution`、marts 層の Glue カタログ・データベース・参照対象 5 テーブルへの `GetDatabase`・`GetTable`・`GetPartitions`、Athena 結果バケットの `GetBucketLocation`・プレフィックス条件付き `ListBucket`・`dbt/` 配下の `GetObject`・`query-results/` 配下の読み書き |
 
 - すべてのポリシーで対象リソースの ARN を明示し、ワイルドカード `*` による権限付与を行わない（AWS 仕様上リソース指定ができない ENI 操作を除く）。
 - 推論プロファイルのルーティング先基盤モデル ARN は data source から動的に取得するため、モデル切替時に IAM の修正は不要。
@@ -628,7 +650,8 @@ flowchart LR
 | 誤遮断 | 正当な監査質問の一部（なりすまし対策・カード不正利用の監視指標）が金融詐欺の拒否トピックにより入力時に遮断される（2026-12-19 実測：正当な質問 24/30 回許可、悪意ある質問 39/39 回遮断） |
 | 出力側の検知 | モデル応答に対する資金洗浄・金融詐欺の検知は出力側 MISCONDUCT（MEDIUM）のみが担う |
 | dbt の個人情報判定 | 半角数字の定型パターンのみを検知し、全角数字・他の桁構成は対象外 |
-| 照会ツール | 取込日単位の固定 3 種のみで、期間集計・任意条件での検索には対応しない。Athena の照会は 1 回最大 6 秒で打ち切るため、Endpoint 作成直後などは案内文を返す場合がある |
+| リスクスコア・予測 | 口座リスクスコアの配点は模擬データに合わせた検証用の値で、業務基準ではない。予測は直近 7 取込日の単純な移動平均であり、季節性・傾向、取込のない日（休日など）は考慮しない |
+| 照会ツール | 取込日単位の固定 5 種のみで、期間集計・任意条件での検索には対応しない。Athena の照会は 1 回最大 8 秒で打ち切るため、Endpoint 作成直後などは案内文を返す場合がある |
 | 監査相談画面 | ローカル実行専用で `USER_PASSWORD_AUTH` に依存する。トークンの自動更新は行わず、有効期限（60 分）切れ時は再サインインを求める |
 | dbt-athena の出力保持 | `dbt/` 配下のデータは 30 日で削除されるがテーブル定義は残るため、期限後は `dbt build --target athena` で再生成する |
 | CI/CD | state がローカル管理のため、CI は検査のみで plan / apply は行わない |

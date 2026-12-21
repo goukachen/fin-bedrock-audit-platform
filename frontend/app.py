@@ -36,6 +36,12 @@ SUGGESTIONS = {
     ":material/summarize: 日次集計": "2026-12-08 の日次コンプライアンス集計を教えてください。",
     ":material/flag: 要確認取引": "2026-12-08 の高額取引を件数の多い順に 5 件教えてください。",
     ":material/block: 隔離理由": "2026-12-08 に隔離された取引の理由別件数を教えてください。",
+    ":material/leaderboard: 口座リスクスコア": (
+        "2026-12-07 のリスクスコアが高い口座を上位 5 件、点数の内訳とあわせて教えてください。"
+    ),
+    ":material/trending_up: 要確認件数の予測": (
+        "2026-12-07 までの要確認取引件数の推移と、翌取込日の予測値を教えてください。"
+    ),
 }
 
 st.set_page_config(page_title="監査相談アシスタント", page_icon=":material/fact_check:")
@@ -200,7 +206,8 @@ def render_message(message: dict[str, Any]) -> None:
 def render_chat(api: ChatApiClient, tokens: AuthTokens) -> None:
     st.title("監査相談アシスタント")
     st.caption(
-        "取引データの監査観点に加え、日次集計・要確認取引・隔離理由を集計済みデータから回答します。"
+        "取引データの監査観点に加え、日次集計・要確認取引・隔離理由・口座リスクスコア・"
+        "要確認件数の予測を集計済みデータから回答します。"
         "口座 ID は一部伏字、備考欄は参照しません。"
     )
 

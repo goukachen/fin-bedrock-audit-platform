@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -97,3 +98,55 @@ def test_check_simplified_chinese_skips_when_no_files(fake_root: Path) -> None:
     status, _ = pre_review_check.check_simplified_chinese()
 
     assert status == "SKIP"
+
+
+def _mock_file(root: Path, date_str: str) -> None:
+    _write(root / "data" / "mock" / f"daily_transactions_{date_str}.csv", "tx_id\n")
+
+
+def _record_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(pre_review_check, "_run_subprocess", fake_run)
+    return calls
+
+
+def test_ensure_mock_transactions_generates_missing_history(
+    fake_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mock_file(fake_root, "20261208")
+    calls = _record_calls(monkeypatch)
+
+    assert pre_review_check._ensure_mock_transactions() is None
+
+    assert len(calls) == 1
+    assert calls[0][-4:] == ["--date", "20261207", "--days", "29"]
+
+
+def test_ensure_mock_transactions_generates_both_when_empty(
+    fake_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _record_calls(monkeypatch)
+
+    assert pre_review_check._ensure_mock_transactions() is None
+
+    assert [cmd[-2:] for cmd in calls] == [["--date", "20261208"], ["--days", "29"]]
+
+
+def test_ensure_mock_transactions_skips_when_complete(
+    fake_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mock_file(fake_root, "20261208")
+    for day in range(9, 31):
+        _mock_file(fake_root, f"202611{day:02d}")
+    for day in range(1, 8):
+        _mock_file(fake_root, f"202612{day:02d}")
+    calls = _record_calls(monkeypatch)
+
+    assert pre_review_check._ensure_mock_transactions() is None
+
+    assert calls == []

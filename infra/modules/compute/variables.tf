@@ -240,6 +240,8 @@ variable "athena_table_names" {
     "mart_daily_compliance_summary",
     "mart_transaction_risk_flags",
     "mart_quarantine_reason_summary",
+    "mart_account_risk_scores",
+    "mart_daily_risk_forecast",
   ]
 
   validation {

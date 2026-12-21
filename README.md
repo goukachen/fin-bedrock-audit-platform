@@ -80,7 +80,7 @@ flowchart LR
         CHAT -- "ApplyGuardrail（入力）<br/>Converse<br/>ApplyGuardrail（出力）" --> BR["Amazon Bedrock<br/>Guardrails"]
         CHAT -- "pk = USER#sub#SESSION#id" --> DDB[("DynamoDB<br/>会話履歴・30 日 TTL")]
         CHAT -- "遮断時アラート" --> SNS["SNS"]
-        CHAT -- "固定 3 ツール<br/>（パラメーター化クエリ）" --> ATH
+        CHAT -- "固定 5 ツール<br/>（パラメーター化クエリ）" --> ATH
     end
 
     BUD["AWS Budgets<br/>月額 $1.00"] --> SNS
@@ -140,8 +140,10 @@ raw バケットに `daily_transactions_YYYYMMDD.csv` が配置されると S3 �
 | marts | `mart_transaction_risk_flags` | 取引単位のリスクフラグ（高額・深夜帯・頻回・個人情報混入疑い） |
 | marts | `mart_daily_compliance_summary` | 取込日単位の取込件数・正常件数・隔離件数・隔離率・フラグ件数 |
 | marts | `mart_quarantine_reason_summary` | 取込日 × 隔離理由の件数（複数理由は「 / 」区切りを分解して計上） |
+| marts | `mart_account_risk_scores` | 取込日 × 口座の 0〜100 点リスクスコア（フラグ該当による加点＋金額乖離の z スコアによる加点、配点の内訳付き） |
+| marts | `mart_daily_risk_forecast` | 取込日単位の要確認件数の実績・移動平均による予測値・偏差・異常日判定・翌取込日の予測値 |
 
-データテスト 29 件（`not_null` / `unique` / `accepted_values`、独自の正値テスト、件数突合テスト `assert_daily_row_count_reconciliation`、JST 変換の回帰テスト `assert_jst_wall_clock_preserved`、隔離理由別集計の一意性・整合性テスト）により、「取込件数 = 正常件数 + 隔離件数」が取込日ごとに成立することを検査します。
+データテスト 43 件（`not_null` / `unique` / `accepted_values`、独自の正値テスト、件数突合テスト `assert_daily_row_count_reconciliation`、JST 変換の回帰テスト `assert_jst_wall_clock_preserved`、隔離理由別集計の一意性・整合性テスト、リスクスコア・予測値の再計算による整合性テスト）により、「取込件数 = 正常件数 + 隔離件数」が取込日ごとに成立することを検査します。
 
 同一のモデル・テストを 2 つの実行先で動かします。
 
@@ -149,6 +151,19 @@ raw バケットに `daily_transactions_YYYYMMDD.csv` が配置されると S3 �
 | :--- | :--- | :--- | :--- |
 | `local`（既定） | dbt-duckdb | `data/lake/` のローカルデータレイク | ローカル DuckDB ファイル |
 | `athena` | dbt-athena | Glue Data Catalog の `<prefix>_lakehouse` データベース（processed / quarantine / raw の各テーブル） | Glue データベース `<prefix>_staging` / `<prefix>_marts`（テーブルデータは Athena 結果バケットの `dbt/` 配下） |
+
+#### 口座リスクスコアと要確認件数の予測（Phase 8）
+
+機械学習基盤を常時稼働させずに、根拠を説明できるリスク評価と予測を dbt 上で算出します（追加の AWS リソース・常時課金なし）。
+
+| 指標 | 算出方法 |
+| :--- | :--- |
+| 口座リスクスコア（0〜100 点） | 当日に高額（20 点）・深夜帯（15 点）・頻回（20 点）・個人情報混入疑い（15 点）の取引が 1 件以上あれば加点し、当日の合計金額が同一口座の直前の取込日（最大 7 日）の平均からどれだけ乖離しているか（z スコア 0〜3）を最大 30 点に換算して加算。60 点以上を high、30 点以上を medium とする |
+| 要確認件数の予測 | 直前 7 取込日の要確認取引件数の平均を予測値、標本標準偏差を通常の変動幅とし、偏差が標準偏差の 2 倍を超えた日を異常日とする。当日を含む直近 7 取込日の平均を翌取込日の予測値とする |
+
+- 配点・閾値は `dbt_project.yml` の vars で管理し、各配点の内訳を列として保持するため、スコアの根拠を説明できます。
+- スコアは要確認口座の優先順位付けのための指標であり、不正の確定を意味しません。予測は単純な移動平均で、季節性・傾向は考慮しません。
+- 検証用に、模擬データ生成スクリプトの `--days` オプションで継続口座と金額の急増を含む複数日分のデータを生成できます。
 
 DuckDB と Athena（Trino）で関数名・型の扱いが異なる箇所は `dbt_project/macros/cross_db.sql` のディスパッチマクロで吸収しています（取込元ファイルパス、日付文字列の解析、タイムゾーン変換、正規表現一致など）。2026-12-21 の実機検証では、同一の模擬データに対して両者の集計結果（取込 100 件・正常 90 件・隔離 10 件・フラグ付き 50 件）が完全に一致しました。
 
@@ -166,16 +181,18 @@ DuckDB と Athena（Trino）で関数名・型の扱いが異なる箇所は `db
 
 #### 監査データ照会ツール（Bedrock Converse の tool use）
 
-モデルが集計済みの監査データに基づいて回答できるよう、次の **固定 3 ツール** を提供します。モデルに SQL を生成させることはなく、引数（日付・リスク種別・件数）のみを受け取ります。
+モデルが集計済みの監査データに基づいて回答できるよう、次の **固定 5 ツール** を提供します。モデルに SQL を生成させることはなく、引数（日付・リスク種別・リスク区分・件数）のみを受け取ります。
 
 | ツール | 参照先（marts） | 引数 |
 | :--- | :--- | :--- |
 | `get_daily_compliance_summary` | `mart_daily_compliance_summary` | `date`（YYYY-MM-DD） |
 | `list_flagged_transactions` | `mart_transaction_risk_flags` | `date`、`flag_type`（any / high_value / late_night / frequent_account / pii_suspected）、`limit`（1〜20） |
 | `get_quarantine_reason_summary` | `mart_quarantine_reason_summary` | `date` |
+| `get_account_risk_ranking` | `mart_account_risk_scores` | `date`、`min_level`（high / medium / low、既定 medium）、`limit`（1〜20） |
+| `get_risk_forecast` | `mart_daily_risk_forecast` | `date`（指定日を最終日とする直近 7 取込日と翌取込日の予測値を返却） |
 
 - 引数はサーバー側で厳格に検証（日付形式と実在日、列挙値、件数の上下限、未定義の引数の拒否）し、日付は Athena のパラメーター化クエリ（`ExecutionParameters`）で渡します。
-- 要確認取引の一覧は備考欄（`memo`）を照会せず、口座 ID は末尾 3 桁以外の数字を伏字にして返却します。
+- 要確認取引の一覧は備考欄（`memo`）を照会せず、口座 ID は末尾 3 桁以外の数字を伏字にして返却します。口座リスクスコア・予測のツールは集計値のみを返し、取引単位の明細（取引 ID・取引先名・取引日時）を含めません。
 - tool use は最大 3 回とし、最終回答には従来どおり出力 Guardrail を適用します。会話履歴にはマスキング済みの質問と最終回答のみを保存し、ツールの照会結果は保存しません。
 - Lambda のタイムアウト（29 秒）内に応答できるよう、処理期限（27 秒）から各呼び出しの最悪所要時間を差し引いて照会を打ち切り、時間不足時は日本語の案内文を返却します。
 
@@ -185,7 +202,7 @@ DuckDB と Athena（Trino）で関数名・型の扱いが異なる箇所は `db
 
 - Cognito へのサインイン（USER_PASSWORD_AUTH）と会話 API の呼び出しは Streamlit のサーバー側で実行し、ID トークンはセッション状態にのみ保持します（ブラウザから API を直接呼び出さないため CORS 設定は不要）。
 - 管理者が作成した利用者の初回サインイン時は、画面上で利用者本人が新しいパスワードを設定します。
-- 質問例（日次集計・要確認取引・隔離理由）、セッション ID を指定した会話履歴の表示（`GET /sessions/{session_id}/messages`）、Guardrail による遮断・マスキングの表示に対応します。
+- 質問例（日次集計・要確認取引・隔離理由・口座リスクスコア・要確認件数の予測）、セッション ID を指定した会話履歴の表示（`GET /sessions/{session_id}/messages`）、Guardrail による遮断・マスキングの表示に対応します。
 - 接続先（API の URL・Cognito アプリクライアント ID）は環境変数 `FIN_AUDIT_CHAT_API_URL` / `FIN_AUDIT_COGNITO_CLIENT_ID`、未設定時は `terraform output` から取得し、リポジトリには記載しません。
 
 ---
@@ -211,7 +228,7 @@ DuckDB と Athena（Trino）で関数名・型の扱いが異なる箇所は `db
 - **認証**：Cognito ユーザープールは自己サインアップを禁止し、管理者が作成した監査担当者のみ利用可能です（パスワード最小 12 文字）。API Gateway の JWT オーソライザーが署名・発行者・audience を検証します。
 - **会話履歴の分離（IDOR 対策）**：DynamoDB のパーティションキーを `USER#{user_id}#SESSION#{session_id}` とし、`user_id` には検証済み JWT クレーム `sub` のみを使用します。リクエスト本文やパスパラメーターで他人の `user_id` を指定する手段はありません。
 - **ステートレス設計**：Lambda のグローバル変数・クラス属性に会話履歴を保持せず、ウォームスタート時のユーザー間データ混在を防止しています。
-- **最小権限 IAM**：Lambda の IAM ポリシーは対象リソースの ARN を明示し、ワイルドカード `*` による権限付与を行いません。Bedrock は推論プロファイル ARN と、そのプロファイル経由に限定した基盤モデル ARN のみを許可します。照会ツール用の Athena 権限はスキャン量上限付きワークグループのみ、Glue は marts 層の参照対象 3 テーブルのみ、S3 は Athena 結果バケットの `dbt/`（読み取り）と `query-results/`（読み書き）のみに限定します。
+- **最小権限 IAM**：Lambda の IAM ポリシーは対象リソースの ARN を明示し、ワイルドカード `*` による権限付与を行いません。Bedrock は推論プロファイル ARN と、そのプロファイル経由に限定した基盤モデル ARN のみを許可します。照会ツール用の Athena 権限はスキャン量上限付きワークグループのみ、Glue は marts 層の参照対象 5 テーブルのみ、S3 は Athena 結果バケットの `dbt/`（読み取り）と `query-results/`（読み書き）のみに限定します。
 - **ネットワーク**：Lambda のセキュリティグループは送信先を Gateway Endpoint のプレフィックスリストと VPC CIDR（Interface Endpoint 宛て HTTPS）に限定しています。
 - **S3**：パブリックアクセスを 4 項目すべて遮断し、バケットポリシーで TLS 以外の通信を拒否します。
 - **機密情報のコミット防止**：ローカルゲートが AWS アクセスキー形式および 12 桁の AWS アカウント ID 形式の文字列を検出します。`terraform.tfvars` と state ファイルは Git 管理対象外です。
@@ -252,6 +269,9 @@ uv run python scripts/pre_review_check.py
 ```powershell
 # 模擬取引 CSV・監査メモ CSV を data/mock/ に生成（日付・件数・シードを指定可能）
 uv run python scripts/generate_mock_data.py --date 20261208
+
+# 口座リスクスコア・予測の検証用に、20261207 を最終日とする 29 日分（継続口座・金額急増を含む）を生成
+uv run python scripts/generate_mock_data.py --date 20261207 --days 29
 
 # ローカルデータレイクを再構築し dbt build を実行（任意のサブコマンドを指定可能）
 uv run --group dbt python scripts/run_dbt.py
@@ -335,7 +355,8 @@ uv run --python 3.12 --group dbt --group athena python scripts/run_dbt.py --skip
 - **個人情報混入疑いの判定（dbt）**：半角数字の 4-4-4-4 桁カード番号形式と 070/080/090 の携帯電話番号形式のみを検知し、全角数字や他の桁構成は対象外です。リスクフラグの閾値は模擬データに合わせた検証用の値であり、業務基準ではありません。
 - **dev 環境のトレードオフ**：S3 バージョニング・DynamoDB PITR・VPC フローログ・SNS トピック暗号化を FinOps 方針により無効化しています。本番相当環境で有効化すべき項目は [基本設計書](docs/basic_design.md#7-iac-検査と-trivy-除外方針) に記載しています。
 - **dbt-athena の型制約**：Athena のビューはタイムゾーン付き timestamp 列を保持できないため、`stg_transactions.transacted_at` は Athena では UTC 換算のタイムゾーンなし timestamp として出力します。
-- **照会ツールの範囲**：照会ツールは取込日単位の固定 3 種のみで、期間集計や任意条件での検索には対応しません。Athena の照会は 1 回最大 8 秒で打ち切るため、照会が遅延した場合は案内文を返します。また、Interface Endpoint の作成直後は Private DNS の反映待ちにより約 1 分間 503 となります。暫定モデルの Amazon Nova Lite では、要確認取引の明細を含む回答が組み込みの安全フィルターで遮断される（日本語の案内文を返す）ため、明細照会は Anthropic モデルへの切り替え後に利用できます。
+- **リスクスコア・予測の位置付け**：口座リスクスコアは模擬データに合わせた配点による優先順位付けの指標で、業務基準や不正の確定を意味しません。予測は直近 7 取込日の単純な移動平均で、季節性・傾向や取込のない日は考慮しません。
+- **照会ツールの範囲**：照会ツールは取込日単位の固定 5 種のみで、期間集計や任意条件での検索には対応しません。Athena の照会は 1 回最大 8 秒で打ち切るため、照会が遅延した場合は案内文を返します。また、Interface Endpoint の作成直後は Private DNS の反映待ちにより約 1 分間 503 となります。暫定モデルの Amazon Nova Lite では、要確認取引の明細を含む回答が組み込みの安全フィルターで遮断される（日本語の案内文を返す）ため、明細照会は Anthropic モデルへの切り替え後に利用できます。
 - **CI/CD**：CI は検査のみを行い、`terraform plan` / `apply` は実行しません（state がローカル管理のため）。
 - **削除所要時間**：VPC 内 Lambda の ENI 解放待ちにより、`terraform destroy` に 20〜40 分程度を要する場合があります。
 

@@ -114,21 +114,37 @@ fin-bedrock-audit-platform/
   - 実機検証で検出し修正した不具合：(1) Athena API の最悪所要時間の見積もり過大により通常の照会が打ち切られる問題（照会上限・タイムアウトを見直し）、(2) Nova Lite 組み込みの安全フィルター（`stopReason=content_filtered`）発動時に英語の定型文がそのまま表示される問題（日本語の案内文へ置換）。いずれも独立レビュー（`APPROVE`）後に dev 環境へ反映済み。
   - 既知の制約：Amazon Nova Lite は、要確認取引の明細（取引行の一覧）を含むツール結果に対して安全フィルターで回答生成を遮断する（項目を金額のみに絞った場合やシステムプロンプトなしでも再現し、モデル側の挙動と判断）。集計系の 2 ツールは正常に動作する。Anthropic モデル（Claude Haiku 5.5）の利用承認後にモデルを切り替えて再検証する。
 
+### Phase 8（追加）｜`feat/phase8-risk-scoring` `[検証済み]`
+- [x] **8A**：模擬データの複数日生成（`scripts/generate_mock_data.py` の `--days`。正常取引の約 3 割を継続口座 20 口座から割り当て、継続口座のうち 2 口座に最終日と 15 日目の高額取引 4 件を追加。`--days 1` の出力は従来と同一であることを SHA-256 で検証）、ローカルゲートの模擬データ生成を `20261208` と `20261109`〜`20261207` の不足分の生成へ拡張 ※ 独立レビュー（`APPROVE`）済み
+- [x] **8B**：dbt mart `mart_account_risk_scores`（口座 × 取込日の 0〜100 点スコア。フラグ該当による加点と金額乖離の z スコアによる加点、配点の内訳を列で保持）、配点・閾値の vars、整合性テスト 2 件 ※ ローカル 30 日分のデータで急増を埋め込んだ 2 口座が 11-23・12-07 に high となることを確認、独立レビュー（`APPROVE`）済み
+- [x] **8C**：dbt mart `mart_daily_risk_forecast`（直前 7 取込日の移動平均・標本標準偏差による予測値と異常日判定、翌取込日の予測値、high 区分の口座数）、予測値を自己結合で再計算する整合性テスト ※ ローカルで 11-18（減少）・11-23・12-07 が異常日、1 日分のみのデータでも build 通過を確認、独立レビュー（`APPROVE`）済み
+- [x] **8D**：会話 API の照会ツール `get_account_risk_ranking`・`get_risk_forecast`（区分条件は固定値のみ、口座 ID の伏字化、明細列の非照会）、システムプロンプトへの「スコア・予測は不正の確定ではない」旨の追記、監査相談画面の質問例 2 件 ※ 独立レビュー（`APPROVE`）済み
+- [x] **8E**：compute モジュールの `athena_table_names` へ新 mart 2 テーブルを追加（読み取り専用の plan：0 追加・3 変更・0 削除。会話 API の IAM ポリシーと、共通パッケージのため両 Lambda の `source_code_hash`）※ 独立レビュー（`APPROVE`）済み
+- [x] **8F**：dev 環境への apply（0 追加・3 変更・0 削除）、2026-11-09〜2026-12-07 の模擬取引 CSV 29 ファイルの raw バケットへの配置（検証 Lambda により processed / quarantine とも 30 取込日分を出力）、`dbt build --target athena`（PASS=51）、Interface Endpoint の一時有効化（約 20 分）によるエンドツーエンド検証を実施し、検証後に Endpoint を無効化（4 削除）した（2026-12-21）
+  - 検証結果：Athena と DuckDB で `mart_account_risk_scores`（取込日 × 区分別の口座数 76 組、スコア合計）・`mart_daily_risk_forecast`（30 取込日の実績・予測値・異常判定）が完全に一致し、異常日は 11-18・11-23・12-07、急増を埋め込んだ口座は 11-23・12-07 に high となった。エンドツーエンド検証は Cognito の認証情報を扱わないよう、検証用の `sub` クレームを付与した API Gateway 形式のイベントで会話 API Lambda を直接呼び出して実施した（JWT オーソライザーは Phase 3 で検証済み）。要確認件数の推移・翌取込日の予測値（12-07 時点 55.57 件）、12-07 の high 区分の口座（3 口座、伏字化済み）に関する回答は mart の値と一致した。
+  - 実機検証で検出し修正した不具合：未取込日（2026-12-20）の口座リスクスコアを照会すると、モデルが「高リスクの口座はなかった」と回答した。ツール結果に当日スコアの有無（`found`）を追加し、未取込日には「データが存在せず、該当口座が無いという意味ではない」旨の説明文（`message`）を付与した。修正は独立レビュー（`APPROVE`）後に dev 環境へ反映し（0 追加・2 変更・0 削除）、未取込日として回答されることを確認した。
+  - 既知の制約：(1) Nova Lite は、口座リスクスコアの上位一覧を配点の内訳付きで求める質問に対して安全フィルターで回答生成を遮断する場合がある（ツールの照会は成功しており、区分・件数を絞った質問では回答される）。(2) Lambda のコールドスタート直後は、未取込日判定のための追加照会が制限時間に達し、時間超過の案内となる場合がある（再実行で解消）。(3) Nova Lite の応答に `<response>` タグが残る場合がある（表示上の問題であり、Anthropic モデルへの切替後に再確認する）。
+  - 検証時の会話履歴（検証用 `sub`）は DynamoDB の TTL により 30 日で自動削除される。
+
 ---
 
 ## 6. Next Step
 
-Phase 1〜6 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A：PR #9・#10、6A：PR #11）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。2 週間の開発計画と追加の Phase 6（dbt-athena）は完了しており、残作業は次のとおり。
+Phase 1〜7 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A：PR #9・#10、6A：PR #11、7：PR #13）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。Phase 8（口座リスクスコア・要確認件数予測）は `feat/phase8-risk-scoring` で実装し dev 環境で検証済みであり、残作業は次のとおり。
 
-1. Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply し、エンドツーエンド検証を再実施する（Phase 7 の要確認取引一覧ツールが Nova Lite の安全フィルターで遮断される事象の解消確認を含む）。
+1. Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply し、エンドツーエンド検証を再実施する（Phase 7 の要確認取引一覧ツール・Phase 8 の口座リスクスコア上位一覧が Nova Lite の安全フィルターで遮断される事象、`<response>` タグの残存の解消確認を含む）。
 2. ポートフォリオの公開終了時、または長期間利用しない場合は、`docs/basic_design.md` 9.5 節の手順で `terraform destroy` を実施する（実行前に変更内容・費用の確認と承認を得る）。
 3. 開発完了時に、`AGENTS.md` の「開発期臨時例外」（`feat/*` ブランチへの確認なしプッシュ）を利用者が削除する。
 4. 改善候補（リモートバックエンド・GitHub OIDC、SNS トピックの分割、本番相当環境の追加）は `docs/basic_design.md` 10.2 節を参照。
 
 - **申し送り事項**：
+  - 【口座リスクスコア・予測（Phase 8）】配点・閾値は `dbt_project.yml` の vars（`risk_*`）で管理する。スコア・予測は要確認の優先順位付けの参考値であり、不正の確定ではない（ツール説明・システムプロンプト・dbt 説明に明記）。z スコア・予測は「当該口座（予測は全体）に取込のあった直前の日」を単位とするため、取込のない日は考慮されない。
+  - 【複数日データの配置（Phase 8）】検証 Lambda は出力済みファイルが存在する場合に再処理しない（冪等性）ため、dev 環境の既存 2026-12-08 分は変更せず、複数日データは 2026-11-09〜2026-12-07 の 29 日分として配置する。raw / processed / quarantine のライフサイクル（30 日）により、配置日から 30 日後に自動削除される。
+  - 【照会対象テーブルの追加時】`src/chat_api/tools.py` の固定 SQL で参照する marts テーブルを追加する場合は、compute モジュールの `athena_table_names` にも追加すること（未追加の場合は実行時に AccessDenied となり、テストでは検知されない）。
+  - 【dbt の部分パース】singular テストを参照先モデルより先に追加した場合、dbt の部分パースによりテストが無効のまま残ることがある。新規テストの追加後は `--no-partial-parse` を付けて一度実行し、テストが実行されていることを確認する。
   - 【dbt-athena（Phase 6）】Athena での実行はリポジトリ直下で、環境変数 `DBT_ATHENA_RESULTS_BUCKET`（`terraform -chdir=infra/envs/dev output -raw athena_results_bucket_id`）を設定し、`UV_PROJECT_ENVIRONMENT` に `.venv-athena` の絶対パスを指定して `uv run --python 3.12 --group dbt --group athena python scripts/run_dbt.py --skip-lake build --target athena` を実行する。dbt-athena の依存ライブラリ mmh3 が Python 3.14 用ホイールを提供しないため、メインの仮想環境とは分離している（CI では `athena` グループを導入しない）。
   - 【dbt-athena の注意点】DuckDB と Athena で挙動が異なる関数・型は必ず `macros/cross_db.sql` のマクロ経由で記述すること。Athena ではタイムゾーン付き timestamp を timestamp へ cast すると UTC 換算になる。processed / quarantine テーブルのパーティション射影の上限は、UTC 基準の `NOW` では JST 0〜9 時に取り込んだ当日分が参照できないため `NOW+1DAYS` としている（2026-12-21 apply 済み）。`dbt/` 配下のデータは 30 日で削除されるがテーブル定義は残るため、期限後は再度 `dbt build --target athena` を実行する。OpenCSVSerde は空欄を NULL ではなく空文字として返す。
-  - 【dev 環境の状態（2026-12-21 時点）】`terraform.tfvars`（Git 管理対象外）に `validator_layer_arns`（AWS SDK for pandas arm64 版マネージドレイヤー v33）を設定済みで、raw バケットへの `daily_transactions_*.csv` 配置により検証 Lambda が自動起動する。raw / processed / quarantine に 2026-12-08 分の模擬データ、Glue の `<prefix>_staging` / `<prefix>_marts` に dbt の出力が存在する（いずれも 30 日で自動削除）。
+  - 【dev 環境の状態（2026-12-21 時点）】`terraform.tfvars`（Git 管理対象外）に `validator_layer_arns`（AWS SDK for pandas arm64 版マネージドレイヤー v33）を設定済みで、raw バケットへの `daily_transactions_*.csv` 配置により検証 Lambda が自動起動する。raw / processed / quarantine に 2026-11-09〜2026-12-08 分（30 取込日）の模擬データ、Glue の `<prefix>_staging` / `<prefix>_marts` に dbt の出力が存在する（いずれも 30 日で自動削除）。
   - 【中国語混入チェック（Phase 5A）】ローカルゲートは 7 項目となり、7 項目目で README・docs・コード・IaC・dbt・CI 定義に含まれる「cp932（JIS X 0208 および Windows-31J 拡張）で符号化できない CJK 統合漢字」を検出する。簡体字固有の字形は検出できるが、日本語と字形が共通する漢字は判別できないためレビューで補完する。`AGENTS.md` は開発者向け規約のため対象外。テストで簡体字を扱う場合はソースに直接記述せず Unicode エスケープで表現すること。
   - 【CI 品質ゲート（Phase 4B）】必須チェック名は `quality-gate` と `iac-scan` で、ブランチ保護が名称で参照するためジョブ名を変更しないこと。必須チェックはドキュメントのみの PR でも結果を報告する必要があるため、`paths` フィルタを設定しない。`.terraform.lock.hcl` は未コミットのため、CI の `terraform init` は制約範囲内の最新プロバイダーを取得する（validate 用途として許容）。
   - 【Trivy の除外方針】除外は `.trivyignore` の一括指定ではなく、該当リソース直前のインラインコメント（`#trivy:ignore:<チェック ID>`）に理由を併記して行う。現在の除外は AWS-0132（SSE-S3・CMK 不使用）、AWS-0095（Budgets 発行のため SNS トピック非暗号化）、AWS-0090（S3 バージョニング）、AWS-0024（DynamoDB PITR）、AWS-0178（VPC フローログ）の 5 種で、いずれも FinOps 方針に基づく dev 環境の意図的なトレードオフである。S3 パブリックアクセス遮断の欠落、IAM のワイルドカード権限、セキュリティグループの 0.0.0.0/0 インバウンドは除外禁止とする。

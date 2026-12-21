@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -233,19 +234,46 @@ def check_python_tests() -> tuple[str, str]:
     return "PASS", summary
 
 
+# dbt 検証用の模擬データ。既存の 1 日分（20261208）に加え、口座リスクスコア・要確認件数予測の
+# 検証用に直前 29 日分（20261109〜20261207）を固定シードで生成する
+MOCK_SINGLE_DAY = "20261208"
+MOCK_HISTORY_END = "20261207"
+MOCK_HISTORY_DAYS = 29
+
+
+def _mock_history_dates() -> list[str]:
+    """複数日模擬データの対象日付（YYYYMMDD）を古い順に返す。"""
+    end = datetime.strptime(MOCK_HISTORY_END, "%Y%m%d")
+    return [
+        (end - timedelta(days=offset)).strftime("%Y%m%d")
+        for offset in range(MOCK_HISTORY_DAYS - 1, -1, -1)
+    ]
+
+
 def _ensure_mock_transactions() -> str | None:
-    """dbt 検証用の模擬取引 CSV が無い場合、固定日付・固定シードで生成する。
+    """dbt 検証用の模擬取引 CSV のうち欠けているものを、固定日付・固定シードで生成する。
 
     data/mock/ は Git 管理対象外のため、クローン直後の環境でも同一データで検証できるようにする。
+    1 日分のみが残る従来の作業環境でも、複数日分を追加で生成する。
     生成に失敗した場合はエラーメッセージを返す。
     """
-    if any((ROOT_DIR / "data" / "mock").glob("daily_transactions_*.csv")):
-        return None
-    proc = _run_subprocess(
-        ["uv", "run", "python", "scripts/generate_mock_data.py", "--date", "20261208"]
-    )
-    if proc.returncode != 0:
-        return (proc.stdout + "\n" + proc.stderr).strip()
+    mock_dir = ROOT_DIR / "data" / "mock"
+
+    def missing(date_str: str) -> bool:
+        return not (mock_dir / f"daily_transactions_{date_str}.csv").exists()
+
+    commands: list[list[str]] = []
+    base = ["uv", "run", "python", "scripts/generate_mock_data.py"]
+    if missing(MOCK_SINGLE_DAY):
+        commands.append([*base, "--date", MOCK_SINGLE_DAY])
+    if any(missing(date_str) for date_str in _mock_history_dates()):
+        commands.append(
+            [*base, "--date", MOCK_HISTORY_END, "--days", str(MOCK_HISTORY_DAYS)]
+        )
+    for cmd in commands:
+        proc = _run_subprocess(cmd)
+        if proc.returncode != 0:
+            return (proc.stdout + "\n" + proc.stderr).strip()
     return None
 
 
