@@ -335,7 +335,7 @@ uv run --python 3.12 --group dbt --group athena python scripts/run_dbt.py --skip
 - **個人情報混入疑いの判定（dbt）**：半角数字の 4-4-4-4 桁カード番号形式と 070/080/090 の携帯電話番号形式のみを検知し、全角数字や他の桁構成は対象外です。リスクフラグの閾値は模擬データに合わせた検証用の値であり、業務基準ではありません。
 - **dev 環境のトレードオフ**：S3 バージョニング・DynamoDB PITR・VPC フローログ・SNS トピック暗号化を FinOps 方針により無効化しています。本番相当環境で有効化すべき項目は [基本設計書](docs/basic_design.md#7-iac-検査と-trivy-除外方針) に記載しています。
 - **dbt-athena の型制約**：Athena のビューはタイムゾーン付き timestamp 列を保持できないため、`stg_transactions.transacted_at` は Athena では UTC 換算のタイムゾーンなし timestamp として出力します。
-- **照会ツールの範囲**：照会ツールは取込日単位の固定 3 種のみで、期間集計や任意条件での検索には対応しません。Athena の照会は 1 回最大 6 秒で打ち切るため、Lambda のコールドスタートや Endpoint 作成直後は照会が失敗し、案内文を返す場合があります。
+- **照会ツールの範囲**：照会ツールは取込日単位の固定 3 種のみで、期間集計や任意条件での検索には対応しません。Athena の照会は 1 回最大 8 秒で打ち切るため、照会が遅延した場合は案内文を返します。また、Interface Endpoint の作成直後は Private DNS の反映待ちにより約 1 分間 503 となります。暫定モデルの Amazon Nova Lite では、要確認取引の明細を含む回答が組み込みの安全フィルターで遮断される（日本語の案内文を返す）ため、明細照会は Anthropic モデルへの切り替え後に利用できます。
 - **CI/CD**：CI は検査のみを行い、`terraform plan` / `apply` は実行しません（state がローカル管理のため）。
 - **削除所要時間**：VPC 内 Lambda の ENI 解放待ちにより、`terraform destroy` に 20〜40 分程度を要する場合があります。
 

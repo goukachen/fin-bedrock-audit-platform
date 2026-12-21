@@ -104,12 +104,15 @@ fin-bedrock-audit-platform/
 ### Phase 6（追加）｜`feat/phase6-dbt-athena` `[検証済み]`
 - [x] **6A**：dbt-athena 対応（Glue テーブル `quarantine_transactions`・`raw_transactions`、dbt 出力用 Glue データベース `<prefix>_staging` / `<prefix>_marts`、Athena 結果バケットのライフサイクルを `query-results/` 7 日・`dbt/` 30 日に分割、dbt の `athena` ターゲット、DuckDB / Athena 差異を吸収するディスパッチマクロ `macros/cross_db.sql`）※ 独立レビュー（infra・dbt とも `APPROVE`）後、2026-12-21 に dev 環境へ apply（5 追加・3 変更・0 削除。S3 イベント通知の作成と検証 Lambda へのレイヤー付与、未反映だった Lambda パッケージの更新を含む）。模擬 CSV を raw バケットへ配置して検証 Lambda の自動起動（正常 90 件・隔離 10 件）を確認し、`dbt build --target athena` が PASS=26 で通過。初回実行で判明した Athena 固有の問題（ビューにタイムゾーン付き timestamp 列を保持できない、timestamp への cast が UTC 換算になり深夜帯判定がずれる）を修正し、回帰テスト `assert_jst_wall_clock_preserved` を追加（独立レビュー `APPROVE`）。修正後、Athena と DuckDB の集計結果（フラグ付き 50 件・深夜帯 22 件）の一致を確認。AI 品質レビューの指摘を受け、Athena 結果バケット未指定時の即時エラー化、正規表現パターンのエスケープ、回帰テストの検証対象 0 件時の失敗化を追加し、パーティション射影の上限を `NOW+1DAYS` へ拡張（0 追加・2 変更・0 削除で apply 済み、Athena のデータテスト 21 件通過）。PR #11 で必須チェック（`quality-gate` / `iac-scan`）の通過を確認し、main へマージ済み
 
-### Phase 7（追加）｜`feat/phase7-frontend-ai-tools` `[実装済み・未検証]`
+### Phase 7（追加）｜`feat/phase7-frontend-ai-tools` `[検証済み]`
 - [x] **7A**：dbt mart `mart_quarantine_reason_summary`（取込日 × 隔離理由の件数。複数理由は「 / 」区切りを分解して計上し、DuckDB / Athena の差異はディスパッチマクロ `split_to_array` で吸収。一意性テスト・日付単位の整合性テストを追加）※ ローカル `dbt build` 通過（PASS=35）、独立レビュー（`APPROVE`）済み
 - [x] **7B**：会話 API の監査データ照会ツール（`src/chat_api/tools.py`：日次集計・要確認取引・隔離理由別件数の固定 3 ツール、引数の厳格検証、Athena パラメーター化クエリ、備考欄の非返却・口座 ID の伏字化。`assistant.py`：最大 3 回の tool use ループと処理期限 27 秒に基づく打ち切り）※ 独立レビュー 1 回目で「Athena API 呼び出し自体の所要時間が期限管理の対象外」との指摘を受け、Athena クライアントを再試行なしとし、各呼び出しを最悪所要時間で期限内に収まる場合のみ開始する方式へ修正（2 回目 `APPROVE`）。dev 環境での実照会で、最悪所要時間 2.5 秒の見積もりではポーリングが照会開始後約 0.7 秒で打ち切られ、約 0.6 秒で完了する照会が制限時間超過となる不具合を検出したため、接続 1 秒・読取 1 秒（最悪 2 秒）、照会上限 8 秒へ見直し
 - [x] **7C**：infra（Athena Interface Endpoint の追加（`enable_private_endpoints` 連動・既定 false）、会話 API Lambda へ Athena ワークグループ・marts 層 3 テーブル・結果バケットのプレフィックスに限定した最小権限 IAM、環境変数 `ATHENA_WORKGROUP` / `ATHENA_DATABASE`）※ `terraform plan`：0 追加・3 変更・0 削除、独立レビュー（`APPROVE`）済み
 - [x] **7D**：監査相談画面 `frontend/`（Streamlit。サーバー側での Cognito `USER_PASSWORD_AUTH`・初回パスワード変更、`POST /chat`・会話履歴表示、日本語エラー表示）、依存グループ `frontend`、ローカルゲートの走査対象と CI の依存インストールへ `frontend/` を追加 ※ 独立レビュー 1 回目で「質問例の送信失敗後に再実行のたびに自動再送される」「API Gateway の英語メッセージが表示される」「初回パスワード変更・履歴表示の画面テスト不足」の指摘を受けて修正（2 回目 `APPROVE`）
-- [ ] **7E**：dev 環境への apply・`dbt build --target athena`・Interface Endpoint を一時有効化した画面からのエンドツーエンド検証（利用者承認後に実施）
+- [x] **7E**：dev 環境への apply（IAM・環境変数・コード、0 追加・3 変更・0 削除）、`dbt build --target athena`（PASS=35、新規 mart を Athena 上に作成）、Cognito 検証用ユーザーの作成、Interface Endpoint の一時有効化（約 15 分）による監査相談画面からのエンドツーエンド検証を実施し、検証後に Endpoint を無効化（4 削除）した（2026-12-21）
+  - 検証結果：日次集計・隔離理由別件数の質問に対し、Bedrock の tool use → Athena 照会 → 回答の一連の流れが成功し、回答の数値は marts の値と一致した（Lambda の実行時間は 1 回あたり約 3〜6 秒）。Endpoint 作成直後の約 1 分間は Private DNS の反映待ちにより 503 となった。
+  - 実機検証で検出し修正した不具合：(1) Athena API の最悪所要時間の見積もり過大により通常の照会が打ち切られる問題（照会上限・タイムアウトを見直し）、(2) Nova Lite 組み込みの安全フィルター（`stopReason=content_filtered`）発動時に英語の定型文がそのまま表示される問題（日本語の案内文へ置換）。いずれも独立レビュー（`APPROVE`）後に dev 環境へ反映済み。
+  - 既知の制約：Amazon Nova Lite は、要確認取引の明細（取引行の一覧）を含むツール結果に対して安全フィルターで回答生成を遮断する（項目を金額のみに絞った場合やシステムプロンプトなしでも再現し、モデル側の挙動と判断）。集計系の 2 ツールは正常に動作する。Anthropic モデル（Claude Haiku 5.5）の利用承認後にモデルを切り替えて再検証する。
 
 ---
 
@@ -117,7 +120,7 @@ fin-bedrock-audit-platform/
 
 Phase 1〜6 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A：PR #9・#10、6A：PR #11）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。2 週間の開発計画と追加の Phase 6（dbt-athena）は完了しており、残作業は次のとおり。
 
-1. Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply し、エンドツーエンド検証を再実施する。
+1. Anthropic モデルの利用申請が承認された時点で、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ戻して plan / apply し、エンドツーエンド検証を再実施する（Phase 7 の要確認取引一覧ツールが Nova Lite の安全フィルターで遮断される事象の解消確認を含む）。
 2. ポートフォリオの公開終了時、または長期間利用しない場合は、`docs/basic_design.md` 9.5 節の手順で `terraform destroy` を実施する（実行前に変更内容・費用の確認と承認を得る）。
 3. 開発完了時に、`AGENTS.md` の「開発期臨時例外」（`feat/*` ブランチへの確認なしプッシュ）を利用者が削除する。
 4. 改善候補（リモートバックエンド・GitHub OIDC、SNS トピックの分割、本番相当環境の追加）は `docs/basic_design.md` 10.2 節を参照。
