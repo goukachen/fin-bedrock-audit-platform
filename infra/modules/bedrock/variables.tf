@@ -16,6 +16,8 @@ variable "default_model_id" {
   validation {
     condition = contains([
       "jp.anthropic.claude-haiku-4-5-20251001-v1:0",
+      # 切替候補として許可しているが、当該アカウントでは新しいモデルに対するアカウント単位の
+      # 提供制限が解除されるまで、Converse の実行時に AccessDeniedException となる（解除後に本コメントを削除する）
       "jp.anthropic.claude-haiku-5-5",
       "apac.amazon.nova-lite-v1:0",
     ], var.default_model_id)
