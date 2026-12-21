@@ -11,6 +11,8 @@ Terraform による IaC で再現可能に構築し、常時課金リソース�
 
 ![アーキテクチャ概要図（取込・品質検証／dbt による監査向け集計／生成 AI による監査問い合わせ API）](docs/images/architecture.svg)
 
+> 図は 2026-12-21 時点の構成です。モジュール数・テスト件数などの数値は本文の記載を正とします。
+
 ---
 
 ## 目次
@@ -187,6 +189,14 @@ flowchart LR
 次の図と表は、`--days 29` で生成した模擬データ（30 取込日）に対するローカル dbt の実行結果です。金額の急増を仕込んだ 11 月 23 日と 12 月 7 日を異常日として検知し（11 月 18 日は件数の減少側の異常）、12 月 7 日に急増させた 2 口座がスコア上位となっています。
 
 ![要確認取引件数と移動平均ベースラインによる異常日検知](docs/images/risk_forecast.svg)
+
+同じ結果は、模擬データを既定のシード（42）で生成してローカルの dbt を実行すると再現できます。
+
+```powershell
+uv run python scripts/generate_mock_data.py --date 20261208
+uv run python scripts/generate_mock_data.py --date 20261207 --days 29
+uv run --group dbt python scripts/run_dbt.py
+```
 
 | 口座 ID（伏字） | 取引件数 | 高額 | 深夜帯 | 頻回 | 個人情報 | 金額乖離（z スコア） | スコア | 区分 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
