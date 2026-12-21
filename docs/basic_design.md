@@ -663,4 +663,5 @@ flowchart LR
 | リモートバックエンド・OIDC | S3 バックエンド（state ロック付き）へ移行し、GitHub OIDC による plan の自動実行を導入する |
 | SNS トピックの分割 | Guardrail アラートを AWS 管理キーで暗号化したトピックへ分離し、AWS-0095 の除外範囲を費用通知のみに縮小する |
 | 本番相当環境 | S3 バージョニング・Object Lock、DynamoDB PITR、VPC フローログ、Cognito・DynamoDB の削除保護を有効化した環境を追加する |
+| 生成 AI 監査ログ（設計レビュー待ち・未実装） | 会話 API の利用者・照会ツール・遮断理由を、本文を含まない監査イベントとして S3 に記録し、CloudTrail で会話 API を経由しない直接アクセスを検知する。詳細は [Phase 10 設計](design/specs/2026-12-22-phase10-ai-audit-log-design.md) を参照 |
 | Guardrail の評価運用 | 誤遮断事例を評価セットとして蓄積し、定義変更時に自動で回帰確認する |
