@@ -42,7 +42,7 @@
 - 核对 DynamoDB 为 `billing_mode = "PAY_PER_REQUEST"`、`dev` 环境关闭 PITR（`enable_pitr = false`）、未指定 `kms_key_arn`。
 - 核对 S3 使用 SSE-S3（`AES256`）并开启 Block Public Access。
 - 核对所有 CloudWatch Log Group 配置 `retention_in_days = 3`；预算告警配置为 `$1.00`。
-- 核对 Bedrock 默认模型为低价轻量模型（`anthropic.claude-3-haiku-20240307-v1:0` 或 `amazon.nova-lite-v1:0`）。
+- 核对 Bedrock 默认模型为低价轻量模型（推理配置 ID：`jp.anthropic.claude-haiku-4-5-20251001-v1:0`（当前默认）、`jp.anthropic.claude-haiku-5-5` 或 `apac.amazon.nova-lite-v1:0`），且与 `infra/modules/bedrock/variables.tf` 中 `default_model_id` 的 validation 允许列表一致；严禁引入 Sonnet / Opus 等高单价模型。
 
 ### 防线 4：安全与日语规范防线
 - 核对 IAM Policy 遵循最小权限原则，无滥用 `*` 通配符；无硬编码 12 位 AWS Account ID、Access Key 或敏感信息。

@@ -55,5 +55,5 @@ description: AWS 安全、FinOps 极致低成本与多用户会话隔离强制�
 4. **日志、预算与模型成本控制**：
    - 必须通过 `aws_budgets_budget` 配置月度预算告警，阈值设为 **$1.00**（实际支出或预测支出超过 80% 时触发告警）。
    - 所有 `aws_cloudwatch_log_group` 强制配置 `retention_in_days = 3`。
-   - AWS Bedrock 推理默认使用低价轻量模型：`anthropic.claude-3-haiku-20240307-v1:0` 或 `amazon.nova-lite-v1:0`。
+   - AWS Bedrock 推理默认使用低价轻量模型（推理配置 ID）：`jp.anthropic.claude-haiku-4-5-20251001-v1:0`（当前默认）、`jp.anthropic.claude-haiku-5-5` 或 `apac.amazon.nova-lite-v1:0`。允许列表以 `infra/modules/bedrock/variables.tf` 的 validation 为准，变更时须同步更新本条与 `.agents/agents/reviewer.md`。`anthropic.claude-3-haiku-20240307-v1:0` 已在东京区域停止提供；`jp.anthropic.claude-haiku-5-5` 在当前账号受账号级提供限制，解除前调用会返回 `AccessDeniedException`。
    - 本地 `pytest` 单元测试必须使用 `moto` 或 `unittest.mock` 完全隔离所有 AWS / Bedrock / DynamoDB 网络调用，确保本地单测 **零云端费用**。
