@@ -1,8 +1,9 @@
 """Bedrock Converse API による監査相談応答生成モジュール。
 
 Converse API はモデル非依存の共通リクエスト形式のため、
-Claude Haiku 5.5 と Amazon Nova Lite の切替をコード変更なしで実現できる。
-Claude Haiku 5.5 は temperature 等のサンプリング値の変更を受け付けない（400 エラー）ため指定しない。
+Claude Haiku 4.5・Claude Haiku 5.5・Amazon Nova Lite の切替をコード変更なしで実現できる。
+Claude Haiku 5.5 は temperature 等のサンプリング値の変更を受け付けない（400 エラー）ため、
+いずれのモデルでも指定しない。
 
 照会ツール（chat_api.tools）が指定された場合は tool use ループを実行し、
 モデルが要求した固定ツールの結果（集計済み監査データ）を踏まえて最終回答を生成する。
@@ -42,6 +43,7 @@ TOOL_SYSTEM_PROMPT = (
 )
 
 # Claude Haiku 5.5 は既定で思考（adaptive thinking）が有効なため、思考分を含めた出力上限とする
+# （Claude Haiku 4.5 は思考を明示的に有効化しない限り使用しないが、同一の上限で問題ない）
 DEFAULT_MAX_TOKENS = 2048
 TRUNCATED_NOTICE = "\n\n（回答が長いため途中で終了しました。質問を分けて再度お尋ねください。）"
 

@@ -41,9 +41,9 @@ variable "enable_private_endpoints" {
 }
 
 variable "bedrock_model_id" {
-  description = "会話 API が使用する低単価 Bedrock 推論プロファイル ID（Anthropic モデル利用申請の承認待ちの間は apac.amazon.nova-lite-v1:0 を暫定利用し、承認後に jp.anthropic.claude-haiku-5-5 へ戻す）"
+  description = "会話 API が使用する低単価 Bedrock 推論プロファイル ID（当該アカウントでは Claude Haiku 5.5 が利用不可のため、国内推論の jp.anthropic.claude-haiku-4-5-20251001-v1:0 を既定とする）"
   type        = string
-  default     = "apac.amazon.nova-lite-v1:0"
+  default     = "jp.anthropic.claude-haiku-4-5-20251001-v1:0"
 }
 
 variable "enable_password_auth_flow" {
