@@ -27,6 +27,20 @@ vars:
   late_night_end_hour_jst: 5
   # 同一口座の 1 日あたり取引件数がこの値以上の場合に頻回取引として扱う
   frequent_tx_threshold_per_day: 3
+  # 口座リスクスコア（mart_account_risk_scores）の配点。当日に該当取引が 1 件以上あれば加点する
+  risk_points_high_value: 20
+  risk_points_late_night: 15
+  risk_points_frequent_account: 20
+  risk_points_pii_suspected: 15
+  # 金額乖離（z スコア）の最大配点と、最大配点とする z スコアの上限
+  risk_points_amount_deviation_max: 30
+  risk_zscore_cap: 3
+  # z スコア・要確認件数予測で参照する直前の取込日数と、算出に必要な最小履歴日数
+  risk_history_window: 7
+  risk_history_min_days: 3
+  # リスク区分の下限点数（high 以上・medium 以上、それ未満は low）
+  risk_level_high_min: 60
+  risk_level_medium_min: 30
 
 models:
   fin_bedrock_audit:
