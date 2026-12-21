@@ -574,7 +574,7 @@ flowchart LR
 
 | 変更 | 手順 |
 | :--- | :--- |
-| モデル切替 | `bedrock_model_id` を許可モデル（`jp.anthropic.claude-haiku-4-5-20251001-v1:0` / `jp.anthropic.claude-haiku-5-5` / `apac.amazon.nova-lite-v1:0`）のいずれかに変更して plan / apply。IAM はルーティング先を動的取得するため修正不要。Claude Haiku 5.5 は temperature 指定を受け付けないため、Converse ではいずれのモデルでも指定しない |
+| モデル切替 | `bedrock_model_id` を許可モデル（`jp.anthropic.claude-haiku-4-5-20251001-v1:0` / `jp.anthropic.claude-haiku-5-5` / `apac.amazon.nova-lite-v1:0`）のいずれかに変更して plan / apply。IAM はルーティング先を動的取得するため修正不要。Converse ではモデル間の切替を容易にするため、全モデル共通で temperature を指定しない（Claude Haiku 5.5 は指定不可） |
 | Guardrail の定義変更 | Terraform を変更して apply すると固定バージョンが再発行され、Lambda の `GUARDRAIL_VERSION` / `OUTPUT_GUARDRAIL_VERSION` が追従する。変更前後で評価セット（正当な質問・悪意ある質問）による回帰確認を行う |
 
 ### 9.4 監視とアラート対応
