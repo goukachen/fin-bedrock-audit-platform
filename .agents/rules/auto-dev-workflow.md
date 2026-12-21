@@ -1,52 +1,59 @@
 ---
 trigger: model_decision
-description: 轻重分级自动化开发与评审工作流（按改动范围自动选择轻量路径或完整 4 阶段流）
+description: 変更範囲に応じた 2 段階の自動開発・レビューワークフロー（軽量パスまたは 4 フェーズの完全フローを自動選択）
 ---
 
-# 轻重分级自动化开发工作流
+# 変更規模に応じた自動開発ワークフロー
 
-根据当前任务涉及的文件范围，自动匹配以下两条路径之一执行。所有面向用户的汇报与状态更新必须遵循 `AGENTS.md` 中的简体中文交互规范。
-
----
-
-## 路径 A：轻量路径（纯文档变更）
-
-**适用条件**：仅修改 `README.md`、`docs/` 下的 Markdown 文档，且完全不涉及 `infra/`、`src/`、`dbt_project/`、`scripts/` 或 `.github/workflows/`。
-
-**执行步骤**：
-1. 检查 `git status`，确认当前处于对应的 `feat/*` 或 `fix/*` 分支（严禁直接在 `main` / `master` 修改或提交）。
-2. 完成文档撰写或修订。
-3. 核查以下两项：
-   - 面向外部与面试官的文档（`README.md`、`docs/`）全部使用自然专业的日本 IT 行业日语，无残留中文字符；
-   - Markdown 标题层级、表格、代码块与链接格式正确。
-4. 进行本地 `git commit`（使用英文 Conventional Commits），**严禁自动 `git push`**。
+現在のタスクが対象とするファイルの範囲に応じて、次の 2 つのパスのいずれかを自動的に選択して実行する。開発者への報告と状態の更新は、すべて `AGENTS.md` に定める簡体字中国語の対話規約に従う。
 
 ---
 
-## 路径 B：完整 4 阶段流（代码 / 基础设施 / 脚本 / CI 变更）
+## パス A：軽量パス（ドキュメントのみの変更）
 
-**适用条件**：任何涉及 `infra/`、`src/`、`dbt_project/`、`scripts/` 或 `.github/workflows/` 的新增或修改，**强制触发**本流程。
+**適用条件**：`README.md` および `docs/` 配下の Markdown ドキュメントのみを変更し、`infra/`・`src/`・`dbt_project/`・`scripts/`・`.github/workflows/` には一切触れない場合。
 
-### 阶段 1：分支与上下文检查
-1. 执行 `git status` 与 `git branch`，确认当前处于本 Phase 对应的 `feat/*` 或 `fix/*` 分支。
-2. 核对 `docs/handover.md` 中的 `Next Step` 与当前微步骤目标，确保每次仅聚焦一个微步骤。
+**手順**：
 
-### 阶段 2：编码与本地门禁（`@coder`）
-1. 由 `@coder` 严格按照当前微步骤目标、`AGENTS.md` 及 `.agents/rules/aws-fin-guardrails.md` 完成实现与单元测试。
-2. 运行本地前置门禁脚本：
+1. `git status` を確認し、対応する `feat/*` または `fix/*` ブランチ上にいることを確かめる（`main` / `master` 上での直接の修正・コミットは禁止）。
+2. ドキュメントを作成・修正する。
+3. 次の 2 点を確認する。
+   - 外部・面接官向けのドキュメント（`README.md`、`docs/`）がすべて自然で専門的な日本の IT 業界の日本語で記述され、中国語が残っていないこと。
+   - Markdown の見出し階層・表・コードブロック・リンクの書式が正しいこと。
+4. ローカルで `git commit` を実行する（英語の Conventional Commits 形式）。**`git push` の自動実行は禁止する**（`AGENTS.md` の暫定例外に該当する場合を除く）。
+
+---
+
+## パス B：4 フェーズの完全フロー（コード・インフラ・スクリプト・CI の変更）
+
+**適用条件**：`infra/`・`src/`・`dbt_project/`・`scripts/`・`.github/workflows/` に関わる追加・変更がある場合は、**必ず**本フローを適用する。
+
+### フェーズ 1：ブランチとコンテキストの確認
+
+1. `git status` と `git branch` を実行し、当該フェーズに対応する `feat/*` または `fix/*` ブランチ上にいることを確認する。
+2. `docs/handover.md` の `Next Step` と現在のステップの目標を照合し、一度に 1 ステップのみに集中する。
+
+### フェーズ 2：実装とローカルゲート（`@coder`）
+
+1. `@coder` が現在のステップの目標、`AGENTS.md`、`.agents/rules/aws-fin-guardrails.md` に厳密に従って実装と単体テストを行う。
+2. ローカルの事前ゲートスクリプトを実行する。
+
    ```powershell
    uv run python scripts/pre_review_check.py
    ```
-3. 按证据先行契约整理 `changed_files`、`verification_commands`、`verification_results`（完整原始输出与 `exit_code`）及 `unverified_items`，提交 `@reviewer` 审核。
 
-### 阶段 3：独立评审与修复循环（`@reviewer`）
-1. 由 `@reviewer` 仅基于 `git diff`、仓库规范与 `pre_review_check.py` 原始输出进行独立审计。
-2. 若评审结果为 `REJECT`：
-   - `@coder` 仅针对 `REJECT` 指出的具体问题进行修复并重新运行本地门禁，再次提交评审。
-   - **熔断红线**：review-fix 循环最多执行 **2 轮**；若连续被打回超过 2 轮，立即暂停，向用户汇报问题详情并请示人工介入。
-3. 评审结果为 `APPROVE` 后方可进入阶段 4。
+3. 証拠先行の契約に従い、`changed_files`・`verification_commands`・`verification_results`（元の出力全文と `exit_code`）・`unverified_items` を整理し、`@reviewer` にレビューを依頼する。
 
-### 阶段 4：交接单更新与本地提交
-1. 更新 `docs/handover.md`（全日语）：勾选当前微步骤复选框、更新状态标签（如 `[実装済み・未検証]` 或 `[検証済み]`）以及 `Next Step` 章节。
-2. 执行本地 `git commit`（1 微步骤 = 1 次英文 Conventional Commits 提交）。
-3. **严禁自动 `git push` 或 `terraform apply`**：向用户汇报本次提交摘要与下一步建议，等待人工确认。
+### フェーズ 3：独立レビューと修正ループ（`@reviewer`）
+
+1. `@reviewer` が `git diff`、リポジトリの規約、`pre_review_check.py` の元の出力のみに基づいて独立に監査する。
+2. レビュー結果が `REJECT` の場合：
+   - `@coder` は `REJECT` で指摘された具体的な問題のみを修正し、ローカルゲートを再実行してから再度レビューを依頼する。
+   - **サーキットブレーカー**：レビューと修正のループは最大 **2 回**とする。連続して 2 回を超えて差し戻された場合は直ちに中断し、問題の詳細を開発者に報告して人手の判断を仰ぐ。
+3. レビュー結果が `APPROVE` となった後にのみフェーズ 4 に進む。
+
+### フェーズ 4：引き継ぎ書の更新とローカルコミット
+
+1. `docs/handover.md`（日本語）を更新する。現在のステップのチェックボックスを付け、状態ラベル（`[実装済み・未検証]`、`[検証済み]` など）と `Next Step` の章を更新する。
+2. ローカルで `git commit` を実行する（1 ステップ = 1 回の英語 Conventional Commits 形式のコミット）。
+3. **`git push`（`AGENTS.md` の暫定例外に該当する場合を除く）や `terraform apply` の自動実行は禁止する**。今回のコミットの概要と次のステップの提案を開発者に報告し、人手の確認を待つ。

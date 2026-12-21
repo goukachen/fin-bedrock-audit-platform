@@ -262,7 +262,7 @@ uv run python scripts/pre_review_check.py
 4. ruff による静的解析
 5. pytest による単体テスト（AWS は moto / unittest.mock で模擬し、外部通信なし）
 6. `dbt build`（モデル構築とデータテスト）
-7. 中国語（簡体字）混入チェック（日本語の標準漢字集合に含まれない漢字を README・docs・コード・IaC・dbt・CI 定義から検出）
+7. 中国語（簡体字）混入チェック（日本語の標準漢字集合に含まれない漢字を README・docs・コード・IaC・dbt・CI 定義・開発運用規約から検出）
 
 ### 模擬データの生成と dbt の実行
 
@@ -303,6 +303,22 @@ uv run --group frontend streamlit run frontend/app.py
 - サードパーティ Action はコミット SHA で固定し、ワークフロー権限は読み取り専用です。
 - Trivy の除外は、該当リソース直前のインラインコメント（`#trivy:ignore:<チェック ID>`）に理由を併記して行います。除外方針の詳細は [基本設計書](docs/basic_design.md#7-iac-検査と-trivy-除外方針) を参照してください。
 - 参考情報として、差分を外部 LLM へ送信して日本語の品質レビューを PR コメントに投稿するワークフロー（`ai-pr-review.yml`）があります。マージ判定には使用しません。
+
+### AI コーディングエージェントとの共同開発の運用
+
+本プロジェクトは AI コーディングエージェントと共同で開発しており、エージェントの行動をリポジトリ内の規約で統制しています。
+
+| 規約 | 内容 |
+| :--- | :--- |
+| [`AGENTS.md`](AGENTS.md) | 最上位の不変ルール（成果物の日本語化、FinOps 禁止リソース、`git push`・`terraform apply` 前の人手承認、`main` への直接コミット禁止、独立レビューとサーキットブレーカー） |
+| [`.agents/agents/coder.md`](.agents/agents/coder.md) | 実装担当のセルフチェックリストと、ゲート出力全文を添付する「証拠先行」の提出形式 |
+| [`.agents/agents/reviewer.md`](.agents/agents/reviewer.md) | 独立レビュー担当の判定基準（ゲート未実行・テストの無断緩和は既定で差し戻し、IDOR・ステートレス・FinOps・日本語の 4 防衛線） |
+| [`.agents/rules/`](.agents/rules/) | 変更範囲に応じたワークフロー（ドキュメントのみの軽量パス／コード変更時の 4 フェーズフロー）と、AWS セキュリティ・コストの必須規約 |
+
+- 実装担当とレビュー担当を分離し、レビュー担当は実装担当の説明ではなく `git diff` とゲートの実行結果のみを根拠に判定します。
+- 同一ステップが 2 回を超えて差し戻された場合は自動修正を停止し、人手の判断に切り替えます。
+- 実 AWS リソースの変更と `main` へのマージは、変更内容と費用見積もりを確認したうえで人手が承認します。
+- 設計判断はフェーズごとに設計書・実装計画（[`docs/design/`](docs/design/)）と引き継ぎ書（[`docs/handover.md`](docs/handover.md)）に記録しています。
 
 ---
 

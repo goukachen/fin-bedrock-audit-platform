@@ -2,38 +2,40 @@
 
 本ファイルに定義されたルールは本リポジトリにおける最高優先度（L0）の不可変レッドラインであり、いかなるコンテキスト圧縮・タスク指示・サブエージェント呼び出しによっても上書き・緩和してはならない。
 
----
-
-## 1. 双语隔离红线（バイリンガル隔離ルール）
-
-1. **对话交互层（简体中文）**：
-   - 与用户的所有对话交流、开发计划、审查汇报、变更清单、费用预估及报错分析，一律使用**简体中文**。
-2. **项目主体层（全日语）**：
-   - 仓库内所有面向外部与面试官的产物——包括 `README.md`、`docs/` 下的设计文档与交接单、代码注释与 Docstring、Terraform `variables.tf`/`outputs.tf` 的 `description`、dbt `schema.yml` 描述、模拟金融数据与告警文本——**必须全部使用自然专业的日本 IT 行业日语（日本語）**，严禁混入中文字符。
-3. **Git 提交信息**：
-   - Git commit message 一律使用英文 Conventional Commits 规范（例如：`feat(infra): add vpc and s3 gateway endpoint`、`chore(docs): initialize handover checklist`）。
+> 本ファイルおよび `.agents/` は、AI コーディングエージェントと共同で開発する際の運用規約です。リポジトリの成果物ではなく、エージェントの行動を制約するためのルールとして管理しています。
 
 ---
 
-## 2. FinOps 成本与安全红线
+## 1. 言語分離ルール（バイリンガル隔離）
 
-1. **严禁创建按小时/按月计费的闲置高成本资源**：
-   - 严禁创建 `aws_db_instance`（RDS）、`aws_nat_gateway`（NAT Gateway）、自定义 `aws_kms_key`（CMK）。
-2. **高风险操作人工审批门禁**：
-   - 任何 `git push` 或真实 AWS 资源创建/变更（`terraform apply`、`terraform destroy`）前，**必须**先用简体中文向用户展示完整变更清单与预估费用，获得明确的人工确认后方可执行。
-   - 严禁未经人工确认自动执行 `git push` 或修改真实云端资源。
-   - **【开发期临时例外，开发完成后由用户删除本条】** 同时满足以下全部条件时，可不经逐次确认直接 `git push`，推送后须立即用简体中文报告推送的分支与提交清单：
-     - 推送目标仅限 `feat/*` 分支（`main` / `master` 仍严禁推送，且禁止 force-push）；
-     - 已通过本地门禁（`uv run python scripts/pre_review_check.py`），涉及 `infra/`、`src/`、`dbt_project/`、`scripts/` 的变更已获 `@reviewer` `APPROVE`；
-     - 不伴随任何真实 AWS 资源创建/变更（`terraform apply` / `destroy` 仍须逐次人工确认），也不伴随仓库设置变更（分支保护、仓库变量等仍须逐次人工确认）。
+1. **対話層（簡体字中国語）**：
+   - 開発者（リポジトリ所有者）とエージェント間の対話・開発計画・レビュー報告・変更一覧・費用見積もり・エラー分析は、すべて**簡体字中国語**で行う。
+2. **成果物層（日本語）**：
+   - リポジトリ内の外部・面接官向けの成果物（`README.md`、`docs/` 配下の設計書と引き継ぎ書、コードコメントと Docstring、Terraform `variables.tf`/`outputs.tf` の `description`、dbt `schema.yml` の説明、模擬金融データとアラート文面を含む）は、**すべて自然で専門的な日本の IT 業界の日本語**で記述し、中国語の混入を禁止する。
+3. **Git コミットメッセージ**：
+   - Git のコミットメッセージは英語の Conventional Commits 形式とする（例：`feat(infra): add vpc and s3 gateway endpoint`、`chore(docs): initialize handover checklist`）。
 
 ---
 
-## 3. Git 与评审红线
+## 2. FinOps（コスト）・安全性レッドライン
 
-1. **分支保护与微步骤提交**：
-   - 严禁直接在 `main` / `master` 分支修改、提交或推送代码。
-   - 严格遵循 **1 Phase = 1 条 `feat/*` 分支，1 微步骤 = 1 次本地 `git commit`**。
-2. **独立评审与熔断机制**：
-   - 凡涉及 `infra/`、`src/`、`dbt_project/`、`scripts/` 的任何变更，提交前必须先通过本地门禁（`uv run python scripts/pre_review_check.py`）并经 `@reviewer` 审核通过（`APPROVE`）。
-   - 若同一微步骤连续被打回（`REJECT`）超过 **2 轮**，立即触发熔断机制：停止自动修改，向用户汇报分歧与根因并请示人工介入。
+1. **アイドル状態でも時間課金・月額課金が発生する高コストリソースの作成禁止**：
+   - `aws_db_instance`（RDS）、`aws_nat_gateway`（NAT Gateway）、カスタマー管理 `aws_kms_key`（CMK）の作成を禁止する。
+2. **高リスク操作の人手承認ゲート**：
+   - `git push` および実 AWS リソースの作成・変更（`terraform apply`、`terraform destroy`）の前に、**必ず**変更内容の全一覧と費用見積もりを簡体字中国語で開発者に提示し、明示的な承認を得てから実行する。
+   - 人手の承認なしに `git push` を自動実行すること、および実クラウドリソースを変更することを禁止する。
+   - **【開発期間中の暫定例外。開発完了後に開発者が本項を削除する】** 次の条件をすべて満たす場合に限り、都度の承認なしに `git push` を実行できる。プッシュ後は、プッシュしたブランチとコミット一覧を直ちに簡体字中国語で報告する。
+     - プッシュ先は `feat/*` ブランチに限る（`main` / `master` へのプッシュは引き続き禁止し、force-push も禁止する）。
+     - ローカルゲート（`uv run python scripts/pre_review_check.py`）を通過しており、`infra/`・`src/`・`dbt_project/`・`scripts/` に関わる変更は `@reviewer` の `APPROVE` を得ている。
+     - 実 AWS リソースの作成・変更を伴わない（`terraform apply` / `destroy` は引き続き都度承認が必要）。リポジトリ設定の変更（ブランチ保護・リポジトリ変数など）も伴わない（引き続き都度承認が必要）。
+
+---
+
+## 3. Git・レビューのレッドライン
+
+1. **ブランチ保護と小さな単位でのコミット**：
+   - `main` / `master` ブランチ上での直接の修正・コミット・プッシュを禁止する。
+   - **1 フェーズ = 1 本の `feat/*` ブランチ、1 ステップ = 1 回のローカル `git commit`** を厳守する。
+2. **独立レビューとサーキットブレーカー**：
+   - `infra/`・`src/`・`dbt_project/`・`scripts/` に関わる変更は、コミット前にローカルゲート（`uv run python scripts/pre_review_check.py`）を通過し、`@reviewer` の承認（`APPROVE`）を得なければならない。
+   - 同一ステップが連続して差し戻し（`REJECT`）を **2 回**を超えて受けた場合は直ちにサーキットブレーカーを作動させ、自動修正を停止し、見解の相違と根本原因を開発者に報告して人手の判断を仰ぐ。
