@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
-SCAN_DIRS = ("infra", "src", "dbt_project", "scripts", ".github")
+SCAN_DIRS = ("infra", "src", "dbt_project", "scripts", "frontend", ".github")
 EXCLUDED_DIRS = {
     ".git",
     ".venv",
@@ -181,10 +181,10 @@ def check_terraform_fmt() -> tuple[str, str]:
 
 
 def check_python_lint() -> tuple[str, str]:
-    """src/ または scripts/ 配下の Python ファイルに対して ruff を実行する。"""
-    py_files = _iter_files(("src", "scripts"), suffix=".py")
+    """src/・scripts/・frontend/ 配下の Python ファイルに対して ruff を実行する。"""
+    py_files = _iter_files(("src", "scripts", "frontend"), suffix=".py")
     if not py_files:
-        return "SKIP", "src/ および scripts/ 配下に .py ファイルが存在しません。"
+        return "SKIP", "src/・scripts/・frontend/ 配下に .py ファイルが存在しません。"
 
     target_paths = [p.relative_to(ROOT_DIR).as_posix() for p in py_files]
     has_pyproject = (ROOT_DIR / "pyproject.toml").exists()

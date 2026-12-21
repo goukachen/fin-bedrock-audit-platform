@@ -43,8 +43,8 @@ jobs:
           terraform_version: "1.17.2"
           terraform_wrapper: false
 
-      - name: Python 依存関係（開発用・dbt）をインストール
-        run: uv sync --group dbt --locked
+      - name: Python 依存関係（開発用・dbt・フロントエンド）をインストール
+        run: uv sync --group dbt --group frontend --locked
 
       # 認証情報スキャン・FinOps 禁止リソース・terraform fmt・ruff・pytest・dbt build・中国語（簡体字）混入チェックの 7 項目
       - name: ローカル事前レビューゲートを実行
