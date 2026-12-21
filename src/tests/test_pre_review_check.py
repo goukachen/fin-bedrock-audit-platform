@@ -95,6 +95,7 @@ def _svg(body: str, attrs: str = "") -> str:
         (_svg(f"<title>{SIMPLIFIED_SAMPLE}</title>"), "<title>"),
         (_svg(f"<desc>{SIMPLIFIED_SAMPLE}</desc>"), "<desc>"),
         (_svg("", f'aria-label="{SIMPLIFIED_SAMPLE}"'), "aria-label"),
+        (_svg(f'<g aria-label="{SIMPLIFIED_SAMPLE}"/>'), "aria-label"),
         # 数値文字参照で記述された文字も、画面上の表示と同じ文字として検出する
         (_svg("<text>&#x8fd9;&#x4eec;&#x8bf4;&#x65f6;</text>"), "<text>"),
     ],
@@ -111,6 +112,17 @@ def test_check_simplified_chinese_reports_svg_text(
         f"docs/images/chart.svg: {location} 日本語の標準漢字外の文字を検出「{SIMPLIFIED_SAMPLE}」"
         in message
     )
+
+
+@pytest.mark.parametrize("name", ["chart.SVG", "notes.MD"])
+def test_check_simplified_chinese_scans_uppercase_suffix(fake_root: Path, name: str) -> None:
+    # 拡張子が大文字のファイルも検査対象とする
+    _write(fake_root / "docs" / name, _svg(f"<text>{SIMPLIFIED_SAMPLE}</text>"))
+
+    status, message = pre_review_check.check_simplified_chinese()
+
+    assert status == "FAIL"
+    assert f"docs/{name}" in message
 
 
 def test_check_simplified_chinese_passes_for_japanese_svg(fake_root: Path) -> None:

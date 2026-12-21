@@ -362,7 +362,7 @@ def check_simplified_chinese() -> tuple[str, str]:
     files = [
         path
         for path in _iter_files(CJK_SCAN_DIRS)
-        if path.suffix in CJK_TEXT_SUFFIXES or path.suffix == SVG_SUFFIX
+        if path.suffix.lower() in (*CJK_TEXT_SUFFIXES, SVG_SUFFIX)
     ]
     files.extend(
         ROOT_DIR / name for name in CJK_SCAN_ROOT_FILES if (ROOT_DIR / name).is_file()
@@ -382,7 +382,7 @@ def check_simplified_chinese() -> tuple[str, str]:
             findings.append(f"{rel_path}: 読み込みエラー ({exc})")
             continue
         # SVG は 1 行に出力されることが多く行番号が役立たないため、検出箇所の要素・属性名を示す
-        if file_path.suffix == SVG_SUFFIX:
+        if file_path.suffix.lower() == SVG_SUFFIX:
             try:
                 segments = [(f": {name}", value) for name, value in _iter_svg_texts(text)]
             except ET.ParseError as exc:
