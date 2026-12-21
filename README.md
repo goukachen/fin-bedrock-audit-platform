@@ -303,7 +303,7 @@ uv run python scripts/pre_review_check.py
 4. ruff による静的解析
 5. pytest による単体テスト（AWS は moto / unittest.mock で模擬し、外部通信なし）
 6. `dbt build`（モデル構築とデータテスト）
-7. 中国語（簡体字）混入チェック（日本語の標準漢字集合に含まれない漢字を README・docs・コード・IaC・dbt・CI 定義・開発運用規約から検出）
+7. 中国語（簡体字）混入チェック（日本語の標準漢字集合に含まれない漢字を README・docs・コード・IaC・dbt・CI 定義・開発運用規約、および SVG 図版内の文字から検出）
 
 ### 模擬データの生成と dbt の実行
 

@@ -74,12 +74,74 @@ def test_check_simplified_chinese_skips_excluded_and_out_of_scope_files(fake_roo
     # 生成物・対象外の拡張子・対象外ディレクトリは走査しない
     _write(fake_root / "dbt_project" / "target" / "compiled.sql", SIMPLIFIED_SAMPLE)
     _write(fake_root / "src" / "__pycache__" / "cache.py", SIMPLIFIED_SAMPLE)
-    _write(fake_root / "src" / "image.svg", SIMPLIFIED_SAMPLE)
+    _write(fake_root / "src" / "sample.csv", SIMPLIFIED_SAMPLE)
     _write(fake_root / "data" / "mock" / "notes.md", SIMPLIFIED_SAMPLE)
 
     status, _ = pre_review_check.check_simplified_chinese()
 
     assert status == "PASS"
+
+
+def _svg(body: str, attrs: str = "") -> str:
+    return f'<svg xmlns="http://www.w3.org/2000/svg" {attrs}>{body}</svg>'
+
+
+@pytest.mark.parametrize(
+    ("svg", "location"),
+    [
+        (_svg(f"<g><text>{SIMPLIFIED_SAMPLE}</text></g>"), "<text>"),
+        (_svg(f"<text>検証<tspan>{SIMPLIFIED_SAMPLE}</tspan></text>"), "<text>"),
+        (_svg(f"<text><tspan>検証</tspan>{SIMPLIFIED_SAMPLE}</text>"), "<text>"),
+        (_svg(f"<title>{SIMPLIFIED_SAMPLE}</title>"), "<title>"),
+        (_svg(f"<desc>{SIMPLIFIED_SAMPLE}</desc>"), "<desc>"),
+        (_svg("", f'aria-label="{SIMPLIFIED_SAMPLE}"'), "aria-label"),
+        (_svg(f'<g aria-label="{SIMPLIFIED_SAMPLE}"/>'), "aria-label"),
+        # 数値文字参照で記述された文字も、画面上の表示と同じ文字として検出する
+        (_svg("<text>&#x8fd9;&#x4eec;&#x8bf4;&#x65f6;</text>"), "<text>"),
+    ],
+)
+def test_check_simplified_chinese_reports_svg_text(
+    fake_root: Path, svg: str, location: str
+) -> None:
+    _write(fake_root / "docs" / "images" / "chart.svg", svg)
+
+    status, message = pre_review_check.check_simplified_chinese()
+
+    assert status == "FAIL"
+    assert (
+        f"docs/images/chart.svg: {location} 日本語の標準漢字外の文字を検出「{SIMPLIFIED_SAMPLE}」"
+        in message
+    )
+
+
+@pytest.mark.parametrize("name", ["chart.SVG", "notes.MD"])
+def test_check_simplified_chinese_scans_uppercase_suffix(fake_root: Path, name: str) -> None:
+    # 拡張子が大文字のファイルも検査対象とする
+    _write(fake_root / "docs" / name, _svg(f"<text>{SIMPLIFIED_SAMPLE}</text>"))
+
+    status, message = pre_review_check.check_simplified_chinese()
+
+    assert status == "FAIL"
+    assert f"docs/{name}" in message
+
+
+def test_check_simplified_chinese_passes_for_japanese_svg(fake_root: Path) -> None:
+    body = "<title>構成図</title><desc>取込の流れ</desc><text>品質<tspan>検証</tspan></text>"
+    _write(fake_root / "docs" / "images" / "chart.svg", _svg(body, 'aria-label="概要図"'))
+
+    status, message = pre_review_check.check_simplified_chinese()
+
+    assert status == "PASS"
+    assert "1 ファイル" in message
+
+
+def test_check_simplified_chinese_fails_on_malformed_svg(fake_root: Path) -> None:
+    _write(fake_root / "docs" / "images" / "broken.svg", "<svg><text>検証</svg>")
+
+    status, message = pre_review_check.check_simplified_chinese()
+
+    assert status == "FAIL"
+    assert "docs/images/broken.svg: SVG として解析できません" in message
 
 
 def test_check_simplified_chinese_scans_agent_governance_rules(fake_root: Path) -> None:

@@ -12,6 +12,7 @@
 7. 日本語成果物への中国語（簡体字）混入チェック
    日本語の標準漢字集合（JIS X 0208 および Windows-31J 拡張、cp932 で符号化可能な範囲）に
    含まれない CJK 統合漢字を検出する。日本語と字形が共通する漢字は判別できないため対象外
+   SVG は表示・読み上げの対象となる文字（text / title / desc 要素と aria-label 属性）のみを検査する
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -73,7 +75,10 @@ CJK_TEXT_SUFFIXES = {
     ".example",
     ".txt",
 }
-# 1 行あたりに表示する検出文字数の上限（大量混入時の出力肥大化を防止）
+# SVG は XML として解析し、表示・読み上げの対象となる文字のみを検査する（tspan は text に含まれる）
+SVG_SUFFIX = ".svg"
+SVG_TEXT_TAGS = {"text", "title", "desc"}
+# 1 行（SVG は 1 要素・属性）あたりに表示する検出文字数の上限（大量混入時の出力肥大化を防止）
 CJK_MAX_CHARS_PER_LINE = 10
 
 
@@ -335,9 +340,30 @@ def find_non_japanese_kanji(text: str) -> list[str]:
     return found
 
 
+def _iter_svg_texts(svg_source: str) -> list[tuple[str, str]]:
+    """SVG から検査対象の文字を「検出箇所の名称・文字列」の組として文書内の出現順に返す。
+
+    XML として解析できない場合は ET.ParseError を送出する。
+    """
+    texts: list[tuple[str, str]] = []
+    for element in ET.fromstring(svg_source).iter():
+        label = element.get("aria-label")
+        if label:
+            texts.append(("aria-label", label))
+        # タグ名は「{名前空間}要素名」の形式で得られるため、要素名のみを比較する
+        tag = element.tag.rsplit("}", 1)[-1]
+        if tag in SVG_TEXT_TAGS:
+            texts.append((f"<{tag}>", "".join(element.itertext())))
+    return texts
+
+
 def check_simplified_chinese() -> tuple[str, str]:
     """日本語成果物に中国語（簡体字）固有の漢字が混入していないかを検査する。"""
-    files = [path for path in _iter_files(CJK_SCAN_DIRS) if path.suffix in CJK_TEXT_SUFFIXES]
+    files = [
+        path
+        for path in _iter_files(CJK_SCAN_DIRS)
+        if path.suffix.lower() in (*CJK_TEXT_SUFFIXES, SVG_SUFFIX)
+    ]
     files.extend(
         ROOT_DIR / name for name in CJK_SCAN_ROOT_FILES if (ROOT_DIR / name).is_file()
     )
@@ -355,11 +381,24 @@ def check_simplified_chinese() -> tuple[str, str]:
         except OSError as exc:
             findings.append(f"{rel_path}: 読み込みエラー ({exc})")
             continue
-        for lineno, line in enumerate(text.splitlines(), start=1):
-            chars = find_non_japanese_kanji(line)
+        # SVG は 1 行に出力されることが多く行番号が役立たないため、検出箇所の要素・属性名を示す
+        if file_path.suffix.lower() == SVG_SUFFIX:
+            try:
+                segments = [(f": {name}", value) for name, value in _iter_svg_texts(text)]
+            except ET.ParseError as exc:
+                findings.append(f"{rel_path}: SVG として解析できません ({exc})")
+                continue
+        else:
+            segments = [
+                (f":{lineno}", line) for lineno, line in enumerate(text.splitlines(), start=1)
+            ]
+        for location, segment in segments:
+            chars = find_non_japanese_kanji(segment)
             if chars:
                 shown = "".join(chars[:CJK_MAX_CHARS_PER_LINE])
-                findings.append(f"{rel_path}:{lineno} 日本語の標準漢字外の文字を検出「{shown}」")
+                findings.append(
+                    f"{rel_path}{location} 日本語の標準漢字外の文字を検出「{shown}」"
+                )
 
     if findings:
         detail = "\n".join(f"  - {item}" for item in findings)
