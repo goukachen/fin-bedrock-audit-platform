@@ -21,7 +21,12 @@ import pytest
 from botocore.exceptions import ClientError, ConnectTimeoutError
 from moto import mock_aws
 
-from chat_api.assistant import TRUNCATED_NOTICE, build_conversation, generate_reply
+from chat_api.assistant import (
+    CONTENT_FILTERED_REPLY,
+    TRUNCATED_NOTICE,
+    build_conversation,
+    generate_reply,
+)
 from chat_api.guardrail import GuardrailResponseError, apply_guardrail
 from chat_api.handler import AwsClients, ChatSettings, handle_request, lambda_handler
 from chat_api.history import ChatMessage
@@ -577,6 +582,23 @@ def test_truncated_reply_is_marked() -> None:
     reply = generate_reply(bedrock, "model", [{"role": "user", "content": [{"text": "質問"}]}])
 
     assert reply == "途中までの回答" + TRUNCATED_NOTICE
+
+
+def test_content_filtered_reply_is_replaced_with_japanese_notice() -> None:
+    """モデル組み込みの安全フィルターによる遮断時は、英語の定型文ではなく日本語の案内文を返す。
+
+    dev 環境の実機検証で、要確認取引の一覧照会時に Converse が stopReason=content_filtered と
+    英語の定型文を返したことを受けた回帰テスト。
+    """
+    bedrock = MagicMock()
+    bedrock.converse.return_value = {
+        **_converse_reply("The generated text has been blocked by our content filters."),
+        "stopReason": "content_filtered",
+    }
+
+    reply = generate_reply(bedrock, "model", [{"role": "user", "content": [{"text": "質問"}]}])
+
+    assert reply == CONTENT_FILTERED_REPLY
 
 
 def test_lambda_handler_requires_environment(monkeypatch: pytest.MonkeyPatch) -> None:

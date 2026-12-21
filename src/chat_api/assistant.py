@@ -11,6 +11,7 @@ Claude Haiku 5.5 は temperature 等のサンプリング値の変更を受け�
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -18,6 +19,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Protocol
 
 from chat_api.history import ROLE_ASSISTANT, ROLE_USER, ChatMessage
+
+LOGGER = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
     "あなたは日本の金融機関に所属するコンプライアンス監査担当者を支援するアシスタントです。"
@@ -50,6 +53,13 @@ CONVERSE_WORST_CASE_SECONDS = 12.0
 REQUEST_BUDGET_SECONDS = 27.0
 # 最終回答の生成後に必要な処理（出力側 Guardrail 最大 5 秒 + DynamoDB 保存）の確保時間
 FINALIZE_RESERVE_SECONDS = 6.0
+
+# モデル組み込みの安全フィルターで生成が遮断された場合（stopReason=content_filtered）の案内文。
+# モデルが返す英語の定型文は利用者へ表示しない
+CONTENT_FILTERED_REPLY = (
+    "生成 AI の安全フィルターにより、この質問への回答を生成できませんでした。"
+    "表現や照会条件を変えて再度お尋ねください。"
+)
 
 TOOL_TIME_LIMIT_REPLY = (
     "監査データの照会に時間を要したため、制限時間内に回答を生成できませんでした。"
@@ -124,6 +134,9 @@ def _extract_text(content: list[dict[str, Any]]) -> str:
 
 
 def _finalize(response: dict[str, Any], reply: str) -> str:
+    if response.get("stopReason") == "content_filtered":
+        LOGGER.warning("モデルの安全フィルターにより回答生成が遮断されました")
+        return CONTENT_FILTERED_REPLY
     if not reply.strip():
         raise RuntimeError("モデル応答にテキストが含まれていません。")
     # 最大トークン数到達で途中終了した回答は、完結した回答と誤認されないよう末尾に明示する
