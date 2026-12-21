@@ -72,12 +72,15 @@ flowchart LR
     end
 
     subgraph Chat["監査問い合わせ API"]
-        USER["監査担当者"] -- "ID トークン" --> APIGW["API Gateway HTTP API<br/>JWT オーソライザー"]
-        COG["Cognito<br/>ユーザープール"] -. "発行・検証" .-> APIGW
+        USER["監査担当者"] --> UI["Streamlit 画面<br/>（ローカル実行）"]
+        UI -- "ID トークン" --> APIGW["API Gateway HTTP API<br/>JWT オーソライザー"]
+        UI -- "USER_PASSWORD_AUTH" --> COG["Cognito<br/>ユーザープール"]
+        COG -. "発行・検証" .-> APIGW
         APIGW --> CHAT["会話 API Lambda<br/>（VPC 内・ステートレス）"]
         CHAT -- "ApplyGuardrail（入力）<br/>Converse<br/>ApplyGuardrail（出力）" --> BR["Amazon Bedrock<br/>Guardrails"]
         CHAT -- "pk = USER#sub#SESSION#id" --> DDB[("DynamoDB<br/>会話履歴・30 日 TTL")]
         CHAT -- "遮断時アラート" --> SNS["SNS"]
+        CHAT -- "固定 3 ツール<br/>（パラメーター化クエリ）" --> ATH
     end
 
     BUD["AWS Budgets<br/>月額 $1.00"] --> SNS
@@ -87,7 +90,7 @@ flowchart LR
 
 - Lambda はすべて VPC のプライベートサブネットに配置し、インターネットへの経路（Internet Gateway・NAT Gateway）を持ちません。
 - S3・DynamoDB へは無料の **Gateway VPC Endpoint** 経由で接続します。
-- Bedrock Runtime・SNS へは有料の **Interface VPC Endpoint** が必要なため、変数 `enable_private_endpoints` で作成を切り替えます（既定値 `false`、1 AZ のみに配置）。無効時、会話 API は接続タイムアウト 2 秒で `503` を返却します。
+- Bedrock Runtime・SNS・Athena へは有料の **Interface VPC Endpoint** が必要なため、変数 `enable_private_endpoints` で作成を切り替えます（既定値 `false`、1 AZ のみに配置）。無効時、会話 API は接続タイムアウト 2 秒で `503` を返却します。
 
 ### ディレクトリ構成
 
@@ -99,8 +102,9 @@ fin-bedrock-audit-platform/
 │   └── envs/dev/        # 開発環境ルートモジュール（低コスト既定値）
 ├── src/
 │   ├── lambda_validator/  # 取引 CSV の検証・隔離・Parquet 変換
-│   ├── chat_api/          # 会話 API（Guardrail 二段検査・会話履歴・SNS 通知）
+│   ├── chat_api/          # 会話 API（Guardrail 二段検査・監査データ照会ツール・会話履歴・SNS 通知）
 │   └── tests/             # moto / unittest.mock による完全オフライン単体テスト
+├── frontend/            # 監査相談 UI（Streamlit・Cognito サインイン・会話履歴の表示）
 ├── dbt_project/         # staging → marts 日次コンプライアンス集計（DuckDB でローカル検証・Athena で実行）
 ├── scripts/             # ローカル品質ゲート・模擬データ生成・ローカルデータレイク構築・dbt 実行ラッパー
 └── docs/                # 引き継ぎ書・基本設計書・パラメータシート
@@ -135,8 +139,9 @@ raw バケットに `daily_transactions_YYYYMMDD.csv` が配置されると S3 �
 | staging | `stg_quarantined_transactions` | 隔離 CSV と隔離理由 |
 | marts | `mart_transaction_risk_flags` | 取引単位のリスクフラグ（高額・深夜帯・頻回・個人情報混入疑い） |
 | marts | `mart_daily_compliance_summary` | 取込日単位の取込件数・正常件数・隔離件数・隔離率・フラグ件数 |
+| marts | `mart_quarantine_reason_summary` | 取込日 × 隔離理由の件数（複数理由は「 / 」区切りを分解して計上） |
 
-データテスト 21 件（`not_null` / `unique` / `accepted_values`、独自の正値テスト、件数突合テスト `assert_daily_row_count_reconciliation`、JST 変換の回帰テスト `assert_jst_wall_clock_preserved`）により、「取込件数 = 正常件数 + 隔離件数」が取込日ごとに成立することを検査します。
+データテスト 29 件（`not_null` / `unique` / `accepted_values`、独自の正値テスト、件数突合テスト `assert_daily_row_count_reconciliation`、JST 変換の回帰テスト `assert_jst_wall_clock_preserved`、隔離理由別集計の一意性・整合性テスト）により、「取込件数 = 正常件数 + 隔離件数」が取込日ごとに成立することを検査します。
 
 同一のモデル・テストを 2 つの実行先で動かします。
 
@@ -159,6 +164,30 @@ DuckDB と Athena（Trino）で関数名・型の扱いが異なる箇所は `db
 - 遮断時は会話履歴へ保存せず、入力内容を含まない日本語アラートを SNS へ通知します。
 - Guardrail が介入したにもかかわらずマスキング後テキストが欠落した場合は、原文で処理を継続せず `500` を返却します（フェイルクローズ）。
 
+#### 監査データ照会ツール（Bedrock Converse の tool use）
+
+モデルが集計済みの監査データに基づいて回答できるよう、次の **固定 3 ツール** を提供します。モデルに SQL を生成させることはなく、引数（日付・リスク種別・件数）のみを受け取ります。
+
+| ツール | 参照先（marts） | 引数 |
+| :--- | :--- | :--- |
+| `get_daily_compliance_summary` | `mart_daily_compliance_summary` | `date`（YYYY-MM-DD） |
+| `list_flagged_transactions` | `mart_transaction_risk_flags` | `date`、`flag_type`（any / high_value / late_night / frequent_account / pii_suspected）、`limit`（1〜20） |
+| `get_quarantine_reason_summary` | `mart_quarantine_reason_summary` | `date` |
+
+- 引数はサーバー側で厳格に検証（日付形式と実在日、列挙値、件数の上下限、未定義の引数の拒否）し、日付は Athena のパラメーター化クエリ（`ExecutionParameters`）で渡します。
+- 要確認取引の一覧は備考欄（`memo`）を照会せず、口座 ID は末尾 3 桁以外の数字を伏字にして返却します。
+- tool use は最大 3 回とし、最終回答には従来どおり出力 Guardrail を適用します。会話履歴にはマスキング済みの質問と最終回答のみを保存し、ツールの照会結果は保存しません。
+- Lambda のタイムアウト（29 秒）内に応答できるよう、処理期限（27 秒）から各呼び出しの最悪所要時間を差し引いて照会を打ち切り、時間不足時は日本語の案内文を返却します。
+
+### 3.4 監査相談画面（Streamlit）
+
+`frontend/` は、監査担当者がローカルで起動するチャット画面です。
+
+- Cognito へのサインイン（USER_PASSWORD_AUTH）と会話 API の呼び出しは Streamlit のサーバー側で実行し、ID トークンはセッション状態にのみ保持します（ブラウザから API を直接呼び出さないため CORS 設定は不要）。
+- 管理者が作成した利用者の初回サインイン時は、画面上で利用者本人が新しいパスワードを設定します。
+- 質問例（日次集計・要確認取引・隔離理由）、セッション ID を指定した会話履歴の表示（`GET /sessions/{session_id}/messages`）、Guardrail による遮断・マスキングの表示に対応します。
+- 接続先（API の URL・Cognito アプリクライアント ID）は環境変数 `FIN_AUDIT_CHAT_API_URL` / `FIN_AUDIT_COGNITO_CLIENT_ID`、未設定時は `terraform output` から取得し、リポジトリには記載しません。
+
 ---
 
 ## 4. FinOps（ニアゼロコスト設計）
@@ -173,7 +202,7 @@ DuckDB と Athena（Trino）で関数名・型の扱いが異なる箇所は `db
 | 低単価の構成 | Lambda は arm64、DynamoDB はオンデマンド、dev 環境は S3 バージョニング・PITR を無効化 |
 | 費用監視 | AWS Budgets 月額 $1.00（実績・予測が 80% を超過した時点で SNS 通知） |
 
-> Interface Endpoint を有効化したまま放置すると、エンドポイント数 × AZ 数の時間課金が発生し月額上限を超過します。有効化は検証時間内に限定してください。
+> Interface Endpoint を有効化したまま放置すると、エンドポイント数 × AZ 数の時間課金が発生し月額上限を超過します（3 サービス × 1 AZ で約 $0.042／時、約 $31／月）。有効化は検証時間内に限定してください。
 
 ---
 
@@ -182,7 +211,7 @@ DuckDB と Athena（Trino）で関数名・型の扱いが異なる箇所は `db
 - **認証**：Cognito ユーザープールは自己サインアップを禁止し、管理者が作成した監査担当者のみ利用可能です（パスワード最小 12 文字）。API Gateway の JWT オーソライザーが署名・発行者・audience を検証します。
 - **会話履歴の分離（IDOR 対策）**：DynamoDB のパーティションキーを `USER#{user_id}#SESSION#{session_id}` とし、`user_id` には検証済み JWT クレーム `sub` のみを使用します。リクエスト本文やパスパラメーターで他人の `user_id` を指定する手段はありません。
 - **ステートレス設計**：Lambda のグローバル変数・クラス属性に会話履歴を保持せず、ウォームスタート時のユーザー間データ混在を防止しています。
-- **最小権限 IAM**：Lambda の IAM ポリシーは対象リソースの ARN を明示し、ワイルドカード `*` による権限付与を行いません。Bedrock は推論プロファイル ARN と、そのプロファイル経由に限定した基盤モデル ARN のみを許可します。
+- **最小権限 IAM**：Lambda の IAM ポリシーは対象リソースの ARN を明示し、ワイルドカード `*` による権限付与を行いません。Bedrock は推論プロファイル ARN と、そのプロファイル経由に限定した基盤モデル ARN のみを許可します。照会ツール用の Athena 権限はスキャン量上限付きワークグループのみ、Glue は marts 層の参照対象 3 テーブルのみ、S3 は Athena 結果バケットの `dbt/`（読み取り）と `query-results/`（読み書き）のみに限定します。
 - **ネットワーク**：Lambda のセキュリティグループは送信先を Gateway Endpoint のプレフィックスリストと VPC CIDR（Interface Endpoint 宛て HTTPS）に限定しています。
 - **S3**：パブリックアクセスを 4 項目すべて遮断し、バケットポリシーで TLS 以外の通信を拒否します。
 - **機密情報のコミット防止**：ローカルゲートが AWS アクセスキー形式および 12 桁の AWS アカウント ID 形式の文字列を検出します。`terraform.tfvars` と state ファイルは Git 管理対象外です。
@@ -201,8 +230,8 @@ AWS アカウントを使用せず、テスト・dbt を含むすべての検証
 ### セットアップと品質ゲート
 
 ```powershell
-# 依存関係（開発用・dbt）をインストール
-uv sync --group dbt
+# 依存関係（開発用・dbt・フロントエンド）をインストール
+uv sync --group dbt --group frontend
 
 # ローカル事前レビューゲート（7 項目）を実行
 uv run python scripts/pre_review_check.py
@@ -228,6 +257,15 @@ uv run python scripts/generate_mock_data.py --date 20261208
 uv run --group dbt python scripts/run_dbt.py
 ```
 
+### 監査相談画面の起動
+
+AWS 環境（会話 API・Cognito）が apply 済みで、会話 API を利用する場合は Interface Endpoint を有効化している必要があります。
+
+```powershell
+# 接続先は terraform output から自動取得（環境変数 FIN_AUDIT_CHAT_API_URL / FIN_AUDIT_COGNITO_CLIENT_ID で上書き可能）
+uv run --group frontend streamlit run frontend/app.py
+```
+
 > Windows では dbt が設定ファイルを OS 既定の文字コードで読み込むため、`scripts/run_dbt.py` が子プロセスに `PYTHONUTF8=1` を設定します。dbt を直接実行する場合は事前に `$env:PYTHONUTF8 = "1"` を設定してください。日本語を出力するスクリプトでは `$env:PYTHONIOENCODING = "utf-8"` の設定を推奨します。
 
 ---
@@ -238,7 +276,7 @@ uv run --group dbt python scripts/run_dbt.py
 
 | ジョブ名 | 検査内容 |
 | :--- | :--- |
-| `quality-gate` | ローカルゲート 7 項目 ＋ `terraform validate`（バックエンド初期化なし） |
+| `quality-gate` | ローカルゲート 7 項目（Streamlit 画面の AppTest を含む）＋ `terraform validate`（バックエンド初期化なし） |
 | `iac-scan` | TFLint（Terraform 推奨ルール・AWS ルールセット）＋ Trivy の IaC 設定ミス検査（重大度 MEDIUM 以上で失敗） |
 
 - `main` は直接プッシュを禁止し、Pull Request と両必須チェックの通過をマージ条件としています（管理者にも適用）。
@@ -297,6 +335,7 @@ uv run --python 3.12 --group dbt --group athena python scripts/run_dbt.py --skip
 - **個人情報混入疑いの判定（dbt）**：半角数字の 4-4-4-4 桁カード番号形式と 070/080/090 の携帯電話番号形式のみを検知し、全角数字や他の桁構成は対象外です。リスクフラグの閾値は模擬データに合わせた検証用の値であり、業務基準ではありません。
 - **dev 環境のトレードオフ**：S3 バージョニング・DynamoDB PITR・VPC フローログ・SNS トピック暗号化を FinOps 方針により無効化しています。本番相当環境で有効化すべき項目は [基本設計書](docs/basic_design.md#7-iac-検査と-trivy-除外方針) に記載しています。
 - **dbt-athena の型制約**：Athena のビューはタイムゾーン付き timestamp 列を保持できないため、`stg_transactions.transacted_at` は Athena では UTC 換算のタイムゾーンなし timestamp として出力します。
+- **照会ツールの範囲**：照会ツールは取込日単位の固定 3 種のみで、期間集計や任意条件での検索には対応しません。Athena の照会は 1 回最大 6 秒で打ち切るため、Lambda のコールドスタートや Endpoint 作成直後は照会が失敗し、案内文を返す場合があります。
 - **CI/CD**：CI は検査のみを行い、`terraform plan` / `apply` は実行しません（state がローカル管理のため）。
 - **削除所要時間**：VPC 内 Lambda の ENI 解放待ちにより、`terraform destroy` に 20〜40 分程度を要する場合があります。
 
