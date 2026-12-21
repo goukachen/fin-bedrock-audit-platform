@@ -9,6 +9,10 @@ Terraform による IaC で再現可能に構築し、常時課金リソース�
 
 > 本リポジトリで扱うデータはすべて `Faker("ja_JP")` で生成した架空データです。実在の個人・口座・取引は含みません。
 
+![アーキテクチャ概要図（取込・品質検証／dbt による監査向け集計／生成 AI による監査問い合わせ API）](docs/images/architecture.svg)
+
+> 図は 2026-12-21 時点の構成です。モジュール数・テスト件数などの数値は本文の記載を正とします。
+
 ---
 
 ## 目次
@@ -143,6 +147,23 @@ raw バケットに `daily_transactions_YYYYMMDD.csv` が配置されると S3 �
 | marts | `mart_account_risk_scores` | 取込日 × 口座の 0〜100 点リスクスコア（フラグ該当による加点＋金額乖離の z スコアによる加点、配点の内訳付き） |
 | marts | `mart_daily_risk_forecast` | 取込日単位の要確認件数の実績・移動平均による予測値・偏差・異常日判定・翌取込日の予測値 |
 
+モデルの依存関係（dbt リネージ）は次のとおりです。
+
+```mermaid
+flowchart LR
+    src_raw[("raw<br/>取込元 CSV")] --> stg_raw["stg_raw_transactions"]
+    src_tx[("processed<br/>Parquet")] --> stg_tx["stg_transactions"]
+    src_q[("quarantine<br/>隔離 CSV")] --> stg_q["stg_quarantined_transactions"]
+    stg_tx --> flags["mart_transaction_risk_flags"]
+    flags --> summary["mart_daily_compliance_summary"]
+    stg_raw --> summary
+    stg_q --> summary
+    stg_q --> reason["mart_quarantine_reason_summary"]
+    flags --> score["mart_account_risk_scores"]
+    score --> forecast["mart_daily_risk_forecast"]
+    summary --> forecast
+```
+
 データテスト 43 件（`not_null` / `unique` / `accepted_values`、独自の正値テスト、件数突合テスト `assert_daily_row_count_reconciliation`、JST 変換の回帰テスト `assert_jst_wall_clock_preserved`、隔離理由別集計の一意性・整合性テスト、リスクスコア・予測値の再計算による整合性テスト）により、「取込件数 = 正常件数 + 隔離件数」が取込日ごとに成立することを検査します。
 
 同一のモデル・テストを 2 つの実行先で動かします。
@@ -164,6 +185,26 @@ raw バケットに `daily_transactions_YYYYMMDD.csv` が配置されると S3 �
 - 配点・閾値は `dbt_project.yml` の vars で管理し、各配点の内訳を列として保持するため、スコアの根拠を説明できます。
 - スコアは要確認口座の優先順位付けのための指標であり、不正の確定を意味しません。予測は単純な移動平均で、季節性・傾向は考慮しません。
 - 検証用に、模擬データ生成スクリプトの `--days` オプションで継続口座と金額の急増を含む複数日分のデータを生成できます。
+
+次の図と表は、`--days 29` で生成した模擬データ（30 取込日）に対するローカル dbt の実行結果です。金額の急増を仕込んだ 11 月 23 日と 12 月 7 日を異常日として検知し（11 月 18 日は件数の減少側の異常）、12 月 7 日に急増させた 2 口座がスコア上位となっています。
+
+![要確認取引件数と移動平均ベースラインによる異常日検知](docs/images/risk_forecast.svg)
+
+同じ結果は、模擬データを既定のシード（42）で生成してローカルの dbt を実行すると再現できます。
+
+```powershell
+uv run python scripts/generate_mock_data.py --date 20261208
+uv run python scripts/generate_mock_data.py --date 20261207 --days 29
+uv run --group dbt python scripts/run_dbt.py
+```
+
+| 口座 ID（伏字） | 取引件数 | 高額 | 深夜帯 | 頻回 | 個人情報 | 金額乖離（z スコア） | スコア | 区分 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| `ACC-***-****226` | 6 | 20 | 15 | 20 | 0 | 30.0（12.22） | 85.0 | high |
+| `ACC-***-****825` | 6 | 20 | 15 | 20 | 0 | 30.0（8.54） | 85.0 | high |
+| `ACC-***-****583` | 3 | 20 | 15 | 20 | 0 | 6.2（0.62） | 61.2 | high |
+
+フラグ該当による加点が同じ 3 口座でも、直前 7 取込日の平均からの金額乖離によって順位が分かれ、スコアの根拠を列単位で説明できます（2026-12-07 分の上位 3 口座。口座 ID は会話 API の照会ツールと同じ規則で伏字にしています）。
 
 DuckDB と Athena（Trino）で関数名・型の扱いが異なる箇所は `dbt_project/macros/cross_db.sql` のディスパッチマクロで吸収しています（取込元ファイルパス、日付文字列の解析、タイムゾーン変換、正規表現一致など）。2026-12-21 の実機検証では、同一の模擬データに対して両者の集計結果（取込 100 件・正常 90 件・隔離 10 件・フラグ付き 50 件）が完全に一致しました。
 
