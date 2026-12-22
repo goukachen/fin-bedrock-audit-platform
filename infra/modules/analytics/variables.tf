@@ -57,14 +57,14 @@ variable "transactions_prefix" {
   default     = "transactions"
 }
 
-variable "partition_projection_start_date" {
-  description = "dt パーティション射影の開始日（yyyy-MM-dd 形式、終了日は UTC 基準の翌日）"
-  type        = string
-  default     = "2024-01-01"
+variable "partition_projection_lookback_days" {
+  description = "dt パーティション射影の対象日数（UTC 基準の当日から遡る日数、終了日は翌日）。日数分の S3 LIST が照会のたびに発生するため、データの保持範囲に合わせて最小限とする"
+  type        = number
+  default     = 90
 
   validation {
-    condition     = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", var.partition_projection_start_date))
-    error_message = "partition_projection_start_date は yyyy-MM-dd 形式で指定してください。"
+    condition     = var.partition_projection_lookback_days >= 1 && var.partition_projection_lookback_days <= 366 && floor(var.partition_projection_lookback_days) == var.partition_projection_lookback_days
+    error_message = "partition_projection_lookback_days は 1〜366 の整数を指定してください（日数分の S3 LIST が照会のたびに発生するため上限を設けています）。"
   }
 }
 
