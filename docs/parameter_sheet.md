@@ -375,7 +375,7 @@ HTTP の待機時間は 35 秒（会話 API の Lambda タイムアウト 29 秒
 | `risk_history_min_days` | `3` | z スコア・異常日判定に必要な最小履歴日数 |
 | `risk_level_high_min` | `60` | リスク区分 high の下限点数 |
 | `risk_level_medium_min` | `30` | リスク区分 medium の下限点数（未満は low） |
-| `audit_resource_prefix` | `"fin-bedrock-audit-dev"` | 監査ログの分析対象とするリソース名の接頭辞（`<project_name>-<environment>`） |
+| `audit_resource_prefix` | `"fin-bedrock-audit-dev"` | 監査ログの分析対象とするリソース名の接頭辞（`<project_name>-<environment>`）。dev 以外の環境では `--vars` で指定し、`DBT_ATHENA_SCHEMA`・`DBT_ATHENA_AUDIT_WORKGROUP`・`DBT_ATHENA_AUDIT_BUCKET` も対象環境の値に設定する。`athena_audit` では、監査ログバケット名と一致しない場合に構築が失敗する |
 | `cloudtrail_lookback_days` | `30` | Athena で参照する CloudTrail ログの日数（監査ログバケットの保持期間に合わせる） |
 
 ### 6.1 dbt 接続・実行設定

@@ -6,7 +6,7 @@
   対象は要求パラメーターのバケット名と対象リソースの ARN の双方で判定する。いずれでも特定できない
   データイベントは、証跡が監視対象のリソースのみを記録することから、除外せず未分類として残す。
 #}
-{% set prefix = var('audit_resource_prefix') %}
+{% set prefix = audit_resource_prefix() %}
 {% set chat_role = prefix ~ '-chat-api-role' %}
 {% set validator_role = prefix ~ '-validator-role' %}
 with events as (
