@@ -375,18 +375,21 @@ HTTP の待機時間は 35 秒（会話 API の Lambda タイムアウト 29 秒
 | `risk_history_min_days` | `3` | z スコア・異常日判定に必要な最小履歴日数 |
 | `risk_level_high_min` | `60` | リスク区分 high の下限点数 |
 | `risk_level_medium_min` | `30` | リスク区分 medium の下限点数（未満は low） |
+| `audit_resource_prefix` | `"fin-bedrock-audit-dev"` | 監査ログの分析対象とするリソース名の接頭辞（`<project_name>-<environment>`） |
+| `cloudtrail_lookback_days` | `30` | Athena で参照する CloudTrail ログの日数（監査ログバケットの保持期間に合わせる） |
 
 ### 6.1 dbt 接続・実行設定
 
 | 項目 | 値 | 内容 |
 | :--- | :--- | :--- |
-| プロファイル | `fin_bedrock_audit`（既定ターゲット `local`、ほかに `athena`） | `dbt_project/profiles.yml`。認証情報を含まない |
+| プロファイル | `fin_bedrock_audit`（既定ターゲット `local`、ほかに `athena`・`athena_audit`） | `dbt_project/profiles.yml`。認証情報を含まない |
 | アダプター | `local`：`duckdb`（`threads: 4`）、`athena`：`athena`（`threads: 4`、`num_retries: 1`） | ローカル検証用／AWS 実行用 |
 | Athena 接続（環境変数） | `DBT_ATHENA_RESULTS_BUCKET`（必須、`terraform output -raw athena_results_bucket_id`）、`DBT_ATHENA_SCHEMA`（既定 `fin_bedrock_audit_dev`）、`DBT_ATHENA_WORKGROUP`（既定 `fin-bedrock-audit-dev-workgroup`）、`AWS_REGION`（既定 `ap-northeast-1`） | バケット名に AWS アカウント ID を含むため、リポジトリには記載せず環境変数で渡す |
 | Athena 出力先 | クエリ結果 `s3://<結果バケット>/query-results/`、テーブルデータ `s3://<結果バケット>/dbt/`（`s3_data_naming: schema_table`） | 出力スキーマは `<DBT_ATHENA_SCHEMA>_staging` / `_marts`（`generate_schema_name` マクロで付与） |
+| 監査ログ用ターゲット `athena_audit` | `DBT_ATHENA_AUDIT_BUCKET`（必須、`terraform output -raw audit_log_bucket_id`）、`DBT_ATHENA_AUDIT_WORKGROUP`（既定 `fin-bedrock-audit-dev-audit-workgroup`）。出力先は `s3://<監査ログバケット>/athena-results/`、スキーマは `_staging` / `_audit_marts` | 監査ログのモデル（`models/audit/`）のみを構築する。`athena` では同モデルを無効とし、会話 API が読み取れる場所への出力を防ぐ |
 | Athena 用依存関係 | 依存グループ `athena`（`dbt-athena>=1.11,<1.12`）、Python 3.12 の仮想環境 `.venv-athena` | 依存ライブラリ mmh3 が Python 3.14 用ホイールを提供しないため分離。CI では導入しない |
 | DuckDB ファイル | 環境変数 `DBT_DUCKDB_PATH`、未設定時は `target/fin_bedrock_audit.duckdb` | Git 管理対象外 |
-| マテリアライズ | staging：`view`（スキーマ `staging`）、marts：`table`（スキーマ `marts`） | Athena ではスキーマ名の先頭に `DBT_ATHENA_SCHEMA` を付与する |
+| マテリアライズ | staging：`view`（スキーマ `staging`）、marts：`table`（スキーマ `marts`、監査用は `audit_marts`） | Athena ではスキーマ名の先頭に `DBT_ATHENA_SCHEMA` を付与する |
 | 匿名利用統計 | `send_anonymous_usage_stats: false` | 外部送信を行わない |
 | 文字コード | `PYTHONUTF8=1`（`scripts/run_dbt.py` が子プロセスに設定） | Windows で dbt を直接実行する場合は事前に設定する |
 

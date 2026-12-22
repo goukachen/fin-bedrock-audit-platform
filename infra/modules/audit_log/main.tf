@@ -16,6 +16,8 @@ locals {
   # 会話 API の書き込みキー（src/chat_api/audit.py の EVENT_PREFIX）と一致させる
   chat_events_prefix = "chat_events/"
   cloudtrail_prefix  = "cloudtrail"
+  # 監査専用ワークグループの出力先（照会結果・監査用 mart のテーブルデータ）
+  athena_results_prefix = "athena-results/"
 
   # 証跡とバケットポリシーの循環参照を避けるため、証跡の ARN は名称から組み立てる
   trail_name = "${local.name_prefix}-audit-trail"
@@ -264,6 +266,7 @@ resource "aws_cloudtrail" "audit" {
     }
   }
 
+  # 監査イベントに加え、監査用 mart・照会結果（athena-results/）への直接アクセスも記録する。
   # cloudtrail/ 配下は対象外とし、ログの配信・参照が新たなイベントを生む循環を避ける
   advanced_event_selector {
     name = "Sensitive S3 objects and chat audit events"
@@ -282,7 +285,10 @@ resource "aws_cloudtrail" "audit" {
       field = "resources.ARN"
       starts_with = concat(
         [for arn in var.sensitive_bucket_arns : "${arn}/"],
-        ["${aws_s3_bucket.audit.arn}/${local.chat_events_prefix}"],
+        [
+          "${aws_s3_bucket.audit.arn}/${local.chat_events_prefix}",
+          "${aws_s3_bucket.audit.arn}/${local.athena_results_prefix}",
+        ],
       )
     }
   }
@@ -336,7 +342,7 @@ resource "aws_athena_workgroup" "audit" {
     }
 
     result_configuration {
-      output_location = "s3://${aws_s3_bucket.audit.id}/athena-results/"
+      output_location = "s3://${aws_s3_bucket.audit.id}/${local.athena_results_prefix}"
 
       encryption_configuration {
         encryption_option = "SSE_S3"

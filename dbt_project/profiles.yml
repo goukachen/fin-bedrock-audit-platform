@@ -7,6 +7,8 @@
 #   ローカル: uv run --group dbt python scripts/run_dbt.py
 #   Athena  : $env:DBT_ATHENA_RESULTS_BUCKET = terraform -chdir=infra/envs/dev output -raw athena_results_bucket_id
 #             uv run --group dbt --group athena python scripts/run_dbt.py --skip-lake build --target athena
+#   監査ログ: $env:DBT_ATHENA_AUDIT_BUCKET = terraform -chdir=infra/envs/dev output -raw audit_log_bucket_id
+#             uv run --group dbt --group athena python scripts/run_dbt.py --skip-lake build --target athena_audit
 # dbt を直接実行する場合は、Windows では事前に UTF-8 モードを有効化すること
 #   PowerShell: $env:PYTHONUTF8 = "1"; cd dbt_project; uv run --group dbt dbt build --profiles-dir .
 fin_bedrock_audit:
@@ -30,6 +32,20 @@ fin_bedrock_audit:
       s3_staging_dir: "s3://{{ env_var('DBT_ATHENA_RESULTS_BUCKET') }}/query-results/"
       s3_data_dir: "s3://{{ env_var('DBT_ATHENA_RESULTS_BUCKET') }}/dbt/"
       # テーブルデータを <s3_data_dir>/<schema>/<table>/ に配置する（再作成時は旧データを削除して置き換える）
+      s3_data_naming: schema_table
+      threads: 4
+      num_retries: 1
+
+    # 監査ログのモデル専用。会話 API のロールは既存ワークグループの出力先を読み取れるため、
+    # 監査専用のワークグループを使用し、クエリ結果・テーブルデータを監査ログバケットへ出力する
+    athena_audit:
+      type: athena
+      region_name: "{{ env_var('AWS_REGION', 'ap-northeast-1') }}"
+      database: awsdatacatalog
+      schema: "{{ env_var('DBT_ATHENA_SCHEMA', 'fin_bedrock_audit_dev') }}"
+      work_group: "{{ env_var('DBT_ATHENA_AUDIT_WORKGROUP', 'fin-bedrock-audit-dev-audit-workgroup') }}"
+      s3_staging_dir: "s3://{{ env_var('DBT_ATHENA_AUDIT_BUCKET') }}/athena-results/"
+      s3_data_dir: "s3://{{ env_var('DBT_ATHENA_AUDIT_BUCKET') }}/athena-results/"
       s3_data_naming: schema_table
       threads: 4
       num_retries: 1

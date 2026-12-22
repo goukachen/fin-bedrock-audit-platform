@@ -41,9 +41,37 @@ vars:
   # リスク区分の下限点数（high 以上・medium 以上、それ未満は low）
   risk_level_high_min: 60
   risk_level_medium_min: 30
+  # 監査ログの分析対象とするリソース名の接頭辞（Terraform の <project_name>-<environment>）
+  audit_resource_prefix: "fin-bedrock-audit-dev"
+  # Athena で参照する CloudTrail ログの日数（監査ログバケットの保持期間に合わせる）
+  cloudtrail_lookback_days: 30
+
+# 監査ログのモデル・テスト（audit/ 配下）は、会話 API から読み取れない専用の出力先を使用する
+# ターゲット athena_audit でのみ構築する。取引系のモデルは逆に athena でのみ構築し、
+# 出力先の取り違えを防ぐ（ローカルではすべて構築する）
+data_tests:
+  fin_bedrock_audit:
+    +enabled: "{{ target.name != 'athena_audit' }}"
+    audit:
+      +enabled: "{{ target.name != 'athena' }}"
+
+# 単体テストは判定ロジックの検証を目的とし、配列の模擬値を DuckDB の形式で記述するためローカルのみで実行する
+unit_tests:
+  fin_bedrock_audit:
+    audit:
+      +enabled: "{{ target.name == 'local' }}"
 
 models:
   fin_bedrock_audit:
+    +enabled: "{{ target.name != 'athena_audit' }}"
+    audit:
+      +enabled: "{{ target.name != 'athena' }}"
+      staging:
+        +materialized: view
+        +schema: staging
+      marts:
+        +materialized: table
+        +schema: audit_marts
     staging:
       +materialized: view
       +schema: staging

@@ -4,7 +4,7 @@
 | :--- | :--- |
 | 対象ブランチ | `feat/phase10-ai-audit-log` |
 | 作成日 | 2026-12-22 |
-| 状態 | 承認済み（10A・10B 実装済み・AWS 未反映、10C・10D 未着手） |
+| 状態 | 承認済み（10A〜10C 実装済み・AWS 未反映、10D 未着手） |
 
 ## 1. 目的
 
@@ -169,7 +169,7 @@ dev 環境では管理者による削除を技術的には防止できない。�
 | 全 API の管理操作 | 管理イベント（読み取り・書き込み） | 会話 API のロール以外からの `Converse`・`InvokeModel`、Guardrail・IAM・バケットポリシーの変更、証跡の停止 |
 | raw・quarantine バケットのオブジェクト | データイベント | マスキング前の備考欄を含むデータの直接参照 |
 | 会話履歴テーブル | データイベント | 会話 API を経由しない履歴の参照 |
-| 監査ログバケットの `chat_events/` | データイベント | 監査イベントの参照・削除 |
+| 監査ログバケットの `chat_events/`・`athena-results/` | データイベント | 監査イベントの参照・削除、監査用 mart と照会結果の直接参照 |
 
 - 本システムで作成する証跡は 1 本とし、ログファイルの検証を有効化する。管理イベントを記録する場合は全リージョンを対象にする（IAM などグローバルサービスの変更を記録するため）。データイベントのみの場合は、対象リソースが東京リージョンにのみ存在するため単一リージョンとする。
 - `cloudtrail/` プレフィックスはデータイベントの対象外とし、証跡の配信自体が新たなイベントを生む循環を避ける。
@@ -187,20 +187,22 @@ dev 環境では管理者による削除を技術的には防止できない。�
 | staging | `stg_chat_audit_events`、`stg_cloudtrail_events` | 型変換、日時の JST 変換、必要な列の抽出 |
 | mart | `mart_ai_audit_requests` | リクエスト単位。受信・完了を結合し、完了がなければ `is_incomplete` を真とする（Q1〜Q3・Q5） |
 | mart | `mart_ai_usage_daily` | 日付 × 利用者。要求数、遮断数、遮断率、ツール別の照会回数、トークン数 |
-| mart | `mart_direct_access_events` | 会話 API・検証 Lambda のロール以外による、モデル・機密データ・監査ログへの操作（Q4） |
+| mart | `mart_direct_access_events` | モデル・機密データ・会話履歴・監査ログへの操作と、統制設定（証跡・Guardrail・IAM・バケットポリシーなど）の変更（Q4）。会話 API・検証 Lambda のロールは正規の処理に該当する操作のみを除外し、想定外の操作は残す。対象を特定できないデータイベントは未分類（`unclassified_data_access`）として残す |
 
 - 監査用 mart は既存の `<prefix>_marts` と分離した `<prefix>_audit_marts` に作成する。会話 API のロールには権限を付与しない。
 - 監査ログの照会と監査用 mart の構築には、専用の Athena ワークグループ（`<prefix>-audit-workgroup`）を使用し、出力先を監査ログバケットの `athena-results/` とする。既存ワークグループは出力先を強制しており、照会結果と dbt のテーブルデータがいずれも `query-results/` に保存される。会話 API のロールは同プレフィックスを読み取れるため、共用すると Glue の権限を分けても S3 上のデータを参照できてしまう。
 - dbt による Athena の照会結果の書き込みや `terraform` の操作など、正当な管理操作も `mart_direct_access_events` に現れる。不正の確定ではなく確認対象の一覧と位置付け、説明文に明記する。
 - ローカル（DuckDB）では模擬イベントを生成して同じモデルを検証する。模擬データには遮断、未完了、直接アクセスの事例を含める。
+- `stg_cloudtrail_events` は `event_id` 単位で重複配信を除去し、Athena では直近 30 日の配信日のみを参照する（変数 `cloudtrail_lookback_days`）。
+- Athena では専用ターゲット `athena_audit` で構築する。監査用モデルは `athena`、取引系モデルは `athena_audit` ではそれぞれ無効となり、出力先の取り違えを防ぐ。
 - データテスト：`request_id` の一意性、`outcome`・`event_type` の `accepted_values`、「受信件数 = 完了件数 + 未完了件数」の突合、受信のない完了イベントが 0 件であること。
 
 **照会例（Q1：高リスク口座を照会した利用者）**
 
 ```sql
-select r.user_sub, r.received_at_jst, t.arguments.date as target_date, t.row_count
+select r.user_sub, r.received_at_jst, t.arguments."date" as target_date, t.row_count
 from mart_ai_audit_requests as r
-cross join unnest(r.tool_calls) as x (t)
+cross join unnest(r.tool_calls) as t (name, arguments, status, row_count, query_execution_ids)
 where r.partition_date = date '2026-12-21'
   and t.name = 'get_account_risk_ranking'
   and t.status = 'succeeded';
@@ -270,7 +272,9 @@ where r.partition_date = date '2026-12-21'
 - 遮断された要求は、本文を復元できない（個人情報保護を優先した意図的な制約）。
 - 1 リクエスト 2 オブジェクトのため、要求数が大幅に増えると小さなファイルが増加する。その場合は Firehose による集約、または日次の Parquet 変換を検討する。
 - 管理イベントを既存の証跡で記録する場合、そのログの改ざん検知（ログファイルの検証）と保持期間は既存の証跡の設定に依存する。本システムの保証範囲は、本証跡が記録するデータイベントに限る。
-- データイベントの対象は `chat_events/` のみで、監査用 mart と照会結果を保存する `athena-results/` への直接アクセスは記録されない。10C で監査用 mart を追加する際に、対象への追加を検討する。
+- `mart_direct_access_events` の対象は列挙した操作に限る。IAM ユーザーの作成など、一覧にない管理操作は `stg_cloudtrail_events` を直接照会して確認する。監査用 mart の構築・テスト自体も、`chat_events/` と `athena-results/` への操作として記録される。
+- `CopyObject` やアクセスポイント経由の操作が CloudTrail にどのように記録されるかは未確認である。対象リソースの ARN でも判定し、特定できない場合は未分類として残すが、実際の記録形式は 10D で確認する。
+- 管理イベントの配信先に既存の証跡を使用する場合、他のワークロードのログも走査対象となる。走査量がワークグループの上限（100 MiB）を超えると構築が失敗するため、10D で実際の走査量を確認する。
 - Trivy で検出される CloudTrail の CMK 暗号化は、基本設計書 7.2 節の規則に従い理由を併記して除外する。
 
 ## 10. 参考資料
