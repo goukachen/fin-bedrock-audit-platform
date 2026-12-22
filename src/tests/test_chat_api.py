@@ -50,6 +50,7 @@ SETTINGS = ChatSettings(
     output_guardrail_id="gr-output-test",
     output_guardrail_version="2",
     alert_topic_arn=f"arn:aws:sns:ap-northeast-1:{'0' * 12}:test-alerts",
+    audit_log_bucket="test-audit-logs",
 )
 
 
@@ -201,7 +202,7 @@ def table(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
 
 
 def _clients(table: Any, bedrock: MagicMock, sns: MagicMock | None = None) -> AwsClients:
-    return AwsClients(table=table, bedrock=bedrock, sns=sns or MagicMock())
+    return AwsClients(table=table, bedrock=bedrock, sns=sns or MagicMock(), audit_s3=MagicMock())
 
 
 # ---------------------------------------------------------------------------
@@ -561,7 +562,11 @@ def test_guardrail_client_is_used_for_apply_guardrail(table: Any) -> None:
     converse_client = _build_bedrock_mock(_guardrail_none())
     guardrail_client = _build_bedrock_mock(_guardrail_none())
     clients = AwsClients(
-        table=table, bedrock=converse_client, sns=MagicMock(), guardrail=guardrail_client
+        table=table,
+        bedrock=converse_client,
+        sns=MagicMock(),
+        audit_s3=MagicMock(),
+        guardrail=guardrail_client,
     )
 
     handle_request(_post_chat("質問です。"), SETTINGS, clients)

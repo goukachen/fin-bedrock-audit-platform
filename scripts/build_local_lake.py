@@ -8,6 +8,7 @@ staging → marts の変換とデータテストを実行できる。
 出力構成（既定値: data/lake）:
   transactions/dt=YYYY-MM-DD/<元ファイル名>.parquet
   quarantine/dt=YYYY-MM-DD/<元ファイル名>_quarantine.csv
+  chat_events/・cloudtrail/（模擬監査ログ。scripts/generate_mock_audit_logs.py を参照）
 """
 
 from __future__ import annotations
@@ -23,12 +24,18 @@ _SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
+# scripts/ をパッケージとして参照する単体テストと、スクリプト単体実行の双方に対応する
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
 from lambda_validator.keys import build_output_keys  # noqa: E402
 from lambda_validator.parquet_writer import (  # noqa: E402
     serialize_quarantine_to_csv,
     serialize_transactions_to_parquet,
 )
 from lambda_validator.validator import parse_transactions_csv  # noqa: E402
+from scripts.generate_mock_audit_logs import build_mock_audit_logs  # noqa: E402
 
 SOURCE_GLOB = "daily_transactions_*.csv"
 # 再構築時に全削除する出力サブディレクトリ（入力が削除された古いパーティションの残存を防ぐ）
@@ -124,6 +131,9 @@ def main(argv: list[str] | None = None) -> int:
             f"{summary.source_name}: 正常 {summary.valid_count} 件 / "
             f"隔離 {summary.quarantined_count} 件"
         )
+
+    request_count, trail_count = build_mock_audit_logs(args.lake_dir)
+    print(f"模擬監査ログ: 会話 API {request_count} 要求 / CloudTrail {trail_count} レコード")
     return 0
 
 

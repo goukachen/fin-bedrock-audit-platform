@@ -102,7 +102,7 @@ flowchart LR
 fin-bedrock-audit-platform/
 ├── .github/workflows/   # CI 品質ゲート（quality-gate / iac-scan）・日本語 AI 品質レビュー
 ├── infra/
-│   ├── modules/         # network / storage / analytics / chat_history / compute / auth / api / bedrock / monitoring
+│   ├── modules/         # network / storage / analytics / chat_history / audit_log / compute / auth / api / bedrock / monitoring
 │   └── envs/dev/        # 開発環境ルートモジュール（低コスト既定値）
 ├── src/
 │   ├── lambda_validator/  # 取引 CSV の検証・隔離・Parquet 変換
@@ -162,9 +162,16 @@ flowchart LR
     flags --> score["mart_account_risk_scores"]
     score --> forecast["mart_daily_risk_forecast"]
     summary --> forecast
+    src_audit[("監査ログ<br/>chat_events")] --> stg_audit["stg_chat_audit_events"]
+    src_trail[("監査ログ<br/>CloudTrail")] --> stg_trail["stg_cloudtrail_events"]
+    stg_audit --> requests["mart_ai_audit_requests"]
+    requests --> usage["mart_ai_usage_daily"]
+    stg_trail --> direct["mart_direct_access_events"]
 ```
 
-データテスト 43 件（`not_null` / `unique` / `accepted_values`、独自の正値テスト、件数突合テスト `assert_daily_row_count_reconciliation`、JST 変換の回帰テスト `assert_jst_wall_clock_preserved`、隔離理由別集計の一意性・整合性テスト、リスクスコア・予測値の再計算による整合性テスト）により、「取込件数 = 正常件数 + 隔離件数」が取込日ごとに成立することを検査します。
+生成 AI の利用証跡（`mart_ai_audit_requests`・`mart_ai_usage_daily`）と、会話 API を経由しない直接アクセスの一覧（`mart_direct_access_events`）は、dev 環境の CloudTrail・Athena でも動作を確認済みです（検証結果は [Phase 10 設計](docs/design/specs/2026-12-22-phase10-ai-audit-log-design.md) の 7.1 節）。
+
+取引系のデータテスト 43 件（`not_null` / `unique` / `accepted_values`、独自の正値テスト、件数突合テスト `assert_daily_row_count_reconciliation`、JST 変換の回帰テスト `assert_jst_wall_clock_preserved`、隔離理由別集計の一意性・整合性テスト、リスクスコア・予測値の再計算による整合性テスト）により、「取込件数 = 正常件数 + 隔離件数」が取込日ごとに成立することを検査します。監査ログ系はデータテスト 25 件（受信・完了イベントの突合、ツール照会回数の突合など）と dbt の単体テスト 3 件（直接アクセスの除外条件、Athena 経由の操作の区別、遮断・未完了の判定）で検証します。
 
 同一のモデル・テストを 2 つの実行先で動かします。
 

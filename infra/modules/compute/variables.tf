@@ -261,6 +261,21 @@ variable "athena_dbt_data_prefix" {
   default     = "dbt/"
 }
 
+variable "audit_log_bucket_id" {
+  description = "会話 API が監査イベントを記録する S3 バケット名（audit_log モジュールの出力を指定）"
+  type        = string
+}
+
+variable "audit_log_bucket_arn" {
+  description = "会話 API が監査イベントを記録する S3 バケット ARN（s3:PutObject の対象限定）"
+  type        = string
+}
+
+variable "audit_chat_events_prefix" {
+  description = "監査ログバケット内の監査イベントのプレフィックス（書き込みのみ許可）"
+  type        = string
+}
+
 variable "athena_query_results_prefix" {
   description = "Athena 結果バケット内のクエリ結果のプレフィックス（ワークグループの出力先と一致させる）"
   type        = string

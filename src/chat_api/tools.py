@@ -23,6 +23,15 @@ from typing import Any
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from chat_api.audit import (
+    TOOL_FAILED,
+    TOOL_REJECTED,
+    TOOL_SUCCEEDED,
+    TOOL_TIMED_OUT,
+    UNKNOWN,
+    ToolCallRecord,
+)
+
 LOGGER = logging.getLogger(__name__)
 
 TOOL_DAILY_SUMMARY = "get_daily_compliance_summary"
@@ -30,6 +39,15 @@ TOOL_FLAGGED_TRANSACTIONS = "list_flagged_transactions"
 TOOL_QUARANTINE_REASONS = "get_quarantine_reason_summary"
 TOOL_ACCOUNT_RISK_RANKING = "get_account_risk_ranking"
 TOOL_RISK_FORECAST = "get_risk_forecast"
+_TOOL_NAMES = frozenset(
+    {
+        TOOL_DAILY_SUMMARY,
+        TOOL_FLAGGED_TRANSACTIONS,
+        TOOL_QUARANTINE_REASONS,
+        TOOL_ACCOUNT_RISK_RANKING,
+        TOOL_RISK_FORECAST,
+    }
+)
 
 MAX_FLAGGED_LIMIT = 20
 DEFAULT_FLAGGED_LIMIT = 10
@@ -56,7 +74,7 @@ MAX_RESULT_ROWS = 50
 # 照会は期限内に最悪所要時間で完了できる場合にのみ各 API 呼び出しを開始する。
 # ポーリング継続には「待機＋状態確認＋結果取得」の 2 回分を残す必要があるため、
 # 最悪所要時間を大きく取りすぎると通常 1 秒前後で完了する照会まで打ち切られる点に注意
-#（dev 環境の実測で、2.5 秒設定では照会開始から約 0.7 秒でポーリングが打ち切られた）
+# （dev 環境の実測で、2.5 秒設定では照会開始から約 0.7 秒でポーリングが打ち切られた）
 ATHENA_CLIENT_CONFIG = Config(
     connect_timeout=1,
     read_timeout=1,
@@ -289,6 +307,15 @@ class ToolExecutionError(RuntimeError):
     """Athena 照会の失敗・時間超過（モデルへ日本語メッセージとして返却する）。"""
 
 
+class ToolTimeoutError(ToolExecutionError):
+    """Athena 照会の時間超過（監査イベントで照会失敗と区別するため）。"""
+
+
+def new_tool_call_record(name: str, status: str = TOOL_FAILED) -> ToolCallRecord:
+    """監査用の実行記録を生成する（未定義のツール名はモデル生成の文字列のため記録しない）。"""
+    return ToolCallRecord(name=name if name in _TOOL_NAMES else UNKNOWN, status=status)
+
+
 def mask_account_id(account_id: str) -> str:
     """口座 ID の数字を末尾 3 桁以外伏字にする（例: ACC-123-4567890 → ACC-***-****890）。"""
     digit_positions = [i for i, ch in enumerate(account_id) if ch.isdigit()]
@@ -386,8 +413,11 @@ class AthenaToolExecutor:
         settings: AthenaToolSettings,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        tool_calls: list[ToolCallRecord] | None = None,
     ) -> None:
         self._athena = athena_client
+        # 監査イベント用の実行記録の追記先（リクエスト単位で呼び出し元が保持する）
+        self._tool_calls = tool_calls if tool_calls is not None else []
         self._settings = settings
         self._sleep = sleep
         self._clock = clock
@@ -406,21 +436,33 @@ class AthenaToolExecutor:
         error キーを持つ JSON として返却する
         （toolResult の status 項目は一部モデルのみ対応のため使用しない）。
         """
+        record = new_tool_call_record(name)
+        self._tool_calls.append(record)
         try:
-            payload = self._dispatch(name, tool_input, timeout_seconds)
+            payload = self._dispatch(name, tool_input, timeout_seconds, record)
+            record.status = TOOL_SUCCEEDED
         except (ToolInputError, ToolExecutionError) as exc:
+            if isinstance(exc, ToolInputError):
+                record.status = TOOL_REJECTED
+            elif isinstance(exc, ToolTimeoutError):
+                record.status = TOOL_TIMED_OUT
             LOGGER.warning("ツール実行に失敗しました: tool=%s, reason=%s", name, exc)
             payload = {"error": str(exc)}
         return {"toolResult": {"toolUseId": tool_use_id, "content": [{"json": payload}]}}
 
-    def _dispatch(self, name: str, tool_input: Any, timeout_seconds: float) -> dict[str, Any]:
+    def _dispatch(
+        self, name: str, tool_input: Any, timeout_seconds: float, record: ToolCallRecord
+    ) -> dict[str, Any]:
+        """引数を検証して照会を実行する（record には検証を通過した引数のみを設定する）。"""
         if not isinstance(tool_input, dict):
             raise ToolInputError("ツール引数は JSON オブジェクトで指定してください。")
 
         if name == TOOL_DAILY_SUMMARY:
             _reject_unknown_keys(tool_input, {"date"})
             target_date = _validate_date(tool_input.get("date"))
-            rows, _ = self._run_query(_SQL_DAILY_SUMMARY, [target_date], timeout_seconds)
+            record.arguments = {"date": target_date}
+            rows, _ = self._run_query(_SQL_DAILY_SUMMARY, [target_date], timeout_seconds, record)
+            record.row_count = len(rows)
             return {"date": target_date, "found": bool(rows), "summary": rows[0] if rows else None}
 
         if name == TOOL_FLAGGED_TRANSACTIONS:
@@ -428,8 +470,10 @@ class AthenaToolExecutor:
             target_date = _validate_date(tool_input.get("date"))
             flag_type = _validate_flag_type(tool_input.get("flag_type"))
             limit = _validate_limit(tool_input.get("limit"))
+            record.arguments = {"date": target_date, "flag_type": flag_type, "limit": limit}
             sql = _SQL_FLAGGED_TEMPLATE.format(flag_column=FLAG_COLUMNS[flag_type], limit=limit)
-            rows, _ = self._run_query(sql, [target_date], timeout_seconds)
+            rows, _ = self._run_query(sql, [target_date], timeout_seconds, record)
+            record.row_count = len(rows)
             matched = rows[0].pop("matched_count", len(rows)) if rows else 0
             for row in rows[1:]:
                 row.pop("matched_count", None)
@@ -447,9 +491,11 @@ class AthenaToolExecutor:
         if name == TOOL_QUARANTINE_REASONS:
             _reject_unknown_keys(tool_input, {"date"})
             target_date = _validate_date(tool_input.get("date"))
+            record.arguments = {"date": target_date}
             rows, truncated = self._run_query(
-                _SQL_QUARANTINE_REASONS, [target_date], timeout_seconds
+                _SQL_QUARANTINE_REASONS, [target_date], timeout_seconds, record
             )
+            record.row_count = len(rows)
             return {"date": target_date, "reasons": rows, "truncated": truncated}
 
         if name == TOOL_ACCOUNT_RISK_RANKING:
@@ -459,29 +505,39 @@ class AthenaToolExecutor:
             limit = _validate_limit(
                 tool_input.get("limit"), DEFAULT_RISK_RANKING_LIMIT, MAX_RISK_RANKING_LIMIT
             )
-            return self._account_risk_ranking(target_date, min_level, limit, timeout_seconds)
+            record.arguments = {"date": target_date, "min_level": min_level, "limit": limit}
+            return self._account_risk_ranking(
+                target_date, min_level, limit, timeout_seconds, record
+            )
 
         if name == TOOL_RISK_FORECAST:
             _reject_unknown_keys(tool_input, {"date"})
             target_date = _validate_date(tool_input.get("date"))
-            return self._risk_forecast(target_date, timeout_seconds)
+            record.arguments = {"date": target_date}
+            return self._risk_forecast(target_date, timeout_seconds, record)
 
         raise ToolInputError(f"未定義のツールです: {name}")
 
     def _account_risk_ranking(
-        self, target_date: str, min_level: str, limit: int, timeout_seconds: float
+        self,
+        target_date: str,
+        min_level: str,
+        limit: int,
+        timeout_seconds: float,
+        record: ToolCallRecord,
     ) -> dict[str, Any]:
         levels = "(" + ", ".join(f"'{level}'" for level in RISK_LEVEL_FILTERS[min_level]) + ")"
         sql = _SQL_RISK_RANKING_TEMPLATE.format(levels=levels, limit=limit)
         started = self._clock()
-        rows, _ = self._run_query(sql, [target_date], timeout_seconds)
+        rows, _ = self._run_query(sql, [target_date], timeout_seconds, record)
         found = bool(rows)
         if not rows:
             # 2 回の照会の合計がツール 1 回分の制限時間に収まるよう、残り時間のみを与える
             # （不足時は制限時間超過のエラー結果となり、誤解を招く 0 件の回答は返さない）
             remaining = timeout_seconds - (self._clock() - started)
-            count_rows, _ = self._run_query(_SQL_RISK_DAY_COUNT, [target_date], remaining)
+            count_rows, _ = self._run_query(_SQL_RISK_DAY_COUNT, [target_date], remaining, record)
             found = bool(count_rows) and bool(count_rows[0].get("day_account_count"))
+        record.row_count = len(rows)
         matched = rows[0].get("matched_count", len(rows)) if rows else 0
         accounts = []
         for row in rows:
@@ -512,10 +568,13 @@ class AthenaToolExecutor:
             payload["message"] = NOT_INGESTED_MESSAGE
         return payload
 
-    def _risk_forecast(self, target_date: str, timeout_seconds: float) -> dict[str, Any]:
-        rows, _ = self._run_query(_SQL_RISK_FORECAST, [target_date], timeout_seconds)
+    def _risk_forecast(
+        self, target_date: str, timeout_seconds: float, record: ToolCallRecord
+    ) -> dict[str, Any]:
+        rows, _ = self._run_query(_SQL_RISK_FORECAST, [target_date], timeout_seconds, record)
         # 降順で取得した先頭行が指定日でない場合（未取込日・未来日）は該当データなしとする
         if not rows or rows[0].get("partition_date") != target_date:
+            record.row_count = 0
             return {
                 "date": target_date,
                 "found": False,
@@ -523,6 +582,7 @@ class AthenaToolExecutor:
                 "days": [],
                 "message": NOT_INGESTED_MESSAGE,
             }
+        record.row_count = len(rows)
         return {
             "date": target_date,
             "found": True,
@@ -532,7 +592,7 @@ class AthenaToolExecutor:
         }
 
     def _run_query(
-        self, sql: str, parameters: list[str], timeout_seconds: float
+        self, sql: str, parameters: list[str], timeout_seconds: float, record: ToolCallRecord
     ) -> tuple[list[dict[str, Any]], bool]:
         """パラメーター化クエリを実行し、期限内に完了した結果を（行一覧, 切り捨て有無）で返す。
 
@@ -549,6 +609,7 @@ class AthenaToolExecutor:
                 ExecutionParameters=[_quote_literal(p) for p in parameters],
             )
             query_id = started["QueryExecutionId"]
+            record.query_execution_ids.append(query_id)
             state, reason = self._wait_for_completion(query_id, deadline)
             if state != "SUCCEEDED":
                 LOGGER.warning(
@@ -570,7 +631,7 @@ class AthenaToolExecutor:
 
     def _ensure_time_for_call(self, deadline: float) -> None:
         if not self._has_time_for_call(deadline):
-            raise ToolExecutionError(_TIME_LIMIT_MESSAGE)
+            raise ToolTimeoutError(_TIME_LIMIT_MESSAGE)
 
     def _wait_for_completion(self, query_id: str, deadline: float) -> tuple[str, str]:
         """クエリの完了を期限までポーリングし、期限超過時はクエリを停止する。"""
@@ -586,7 +647,7 @@ class AthenaToolExecutor:
                 deadline, POLL_INTERVAL_SECONDS + ATHENA_CALL_WORST_CASE_SECONDS
             ):
                 self._stop_query(query_id, deadline)
-                raise ToolExecutionError(_TIME_LIMIT_MESSAGE)
+                raise ToolTimeoutError(_TIME_LIMIT_MESSAGE)
             self._sleep(POLL_INTERVAL_SECONDS)
 
     def _stop_query(self, query_id: str, deadline: float) -> None:

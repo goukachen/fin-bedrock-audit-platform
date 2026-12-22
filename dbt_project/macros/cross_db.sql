@@ -119,3 +119,55 @@
 {% macro athena__split_to_array(expr, delimiter) -%}
     split({{ expr }}, '{{ delimiter | replace("'", "''") }}')
 {%- endmacro %}
+
+{# JSON 文字列の最上位から文字列値を取り出す（項目がない場合は NULL） #}
+{% macro json_string_value(expr, key) -%}
+    {{ return(adapter.dispatch('json_string_value')(expr, key)) }}
+{%- endmacro %}
+
+{% macro default__json_string_value(expr, key) -%}
+    json_extract_string({{ expr }}, '$.{{ key }}')
+{%- endmacro %}
+
+{% macro athena__json_string_value(expr, key) -%}
+    json_extract_scalar({{ expr }}, '$.{{ key }}')
+{%- endmacro %}
+
+{# CloudTrail の配信日パーティションを直近の日数に限定する条件式（ローカルは全件を対象とする） #}
+{% macro recent_cloudtrail_partitions() -%}
+    {{ return(adapter.dispatch('recent_cloudtrail_partitions')()) }}
+{%- endmacro %}
+
+{% macro default__recent_cloudtrail_partitions() -%}
+    true
+{%- endmacro %}
+
+{% macro athena__recent_cloudtrail_partitions() -%}
+    dt >= date_format(current_date - interval '{{ var("cloudtrail_lookback_days") }}' day, '%Y/%m/%d')
+{%- endmacro %}
+
+{# CloudTrail の対象リソース一覧（構造体の配列）から ARN を取り出し、空白区切りの文字列へ連結する #}
+{% macro resource_arns_text(expr) -%}
+    {{ return(adapter.dispatch('resource_arns_text')(expr)) }}
+{%- endmacro %}
+
+{% macro default__resource_arns_text(expr) -%}
+    array_to_string([r.arn for r in {{ expr }}], ' ')
+{%- endmacro %}
+
+{% macro athena__resource_arns_text(expr) -%}
+    array_join(transform({{ expr }}, r -> r.arn), ' ')
+{%- endmacro %}
+
+{# 配列の要素数（NULL の場合は 0） #}
+{% macro array_size(expr) -%}
+    {{ return(adapter.dispatch('array_size')(expr)) }}
+{%- endmacro %}
+
+{% macro default__array_size(expr) -%}
+    coalesce(len({{ expr }}), 0)
+{%- endmacro %}
+
+{% macro athena__array_size(expr) -%}
+    coalesce(cardinality({{ expr }}), 0)
+{%- endmacro %}

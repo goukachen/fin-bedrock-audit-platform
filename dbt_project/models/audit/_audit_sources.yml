@@ -1,0 +1,44 @@
+version: 2
+
+sources:
+  # ローカルでは scripts/generate_mock_audit_logs.py が生成した模擬ログを、
+  # Athena では Terraform（audit_log モジュール）が作成した Glue テーブルを参照する。
+  # 列定義に波括弧を含むため、external_location の変数展開は template 形式とする
+  - name: audit_log
+    description: 会話 API の監査イベントと CloudTrail ログ
+    database: "{{ 'awsdatacatalog' if target.type == 'athena' else target.database }}"
+    schema: "{{ target.schema ~ '_lakehouse' if target.type == 'athena' else 'audit_log' }}"
+    tables:
+      - name: chat_audit_events
+        description: 会話 API の監査イベント（JSON、dt パーティション）
+        config:
+          formatter: template
+          external_location: >-
+            read_json('{{ var('lake_root') }}/chat_events/*/*.json', format = 'newline_delimited',
+            hive_partitioning = true, hive_types_autocast = false, columns = {
+            schema_version: 'VARCHAR', event_type: 'VARCHAR', request_id: 'VARCHAR',
+            occurred_at: 'VARCHAR', user_sub: 'VARCHAR', route: 'VARCHAR', session_id: 'VARCHAR',
+            outcome: 'VARCHAR', http_status: 'INTEGER', latency_ms: 'BIGINT',
+            message_length: 'INTEGER', input_masked: 'BOOLEAN', output_masked: 'BOOLEAN',
+            blocked_categories: 'VARCHAR[]', input_guardrail: 'VARCHAR',
+            output_guardrail: 'VARCHAR', model_id: 'VARCHAR', converse_request_ids: 'VARCHAR[]',
+            input_tokens: 'BIGINT', output_tokens: 'BIGINT',
+            tool_calls: 'STRUCT(name VARCHAR, arguments STRUCT("date" VARCHAR, flag_type VARCHAR,
+            min_level VARCHAR, "limit" INTEGER), status VARCHAR, row_count INTEGER,
+            query_execution_ids VARCHAR[])[]'})
+      - name: cloudtrail_data_events
+        description: CloudTrail のデータイベント（機密データ・会話履歴・監査ログへの直接アクセス）
+        config: &cloudtrail_config
+          formatter: template
+          external_location: >-
+            read_json('{{ var('lake_root') }}/cloudtrail/**/*.json', format = 'newline_delimited',
+            columns = {userIdentity: 'STRUCT("type" VARCHAR, arn VARCHAR, invokedBy VARCHAR,
+            sessionContext STRUCT(sessionIssuer STRUCT(userName VARCHAR)))',
+            eventTime: 'VARCHAR', eventSource: 'VARCHAR', eventName: 'VARCHAR',
+            awsRegion: 'VARCHAR', sourceIPAddress: 'VARCHAR', userAgent: 'VARCHAR',
+            errorCode: 'VARCHAR', requestParameters: 'VARCHAR', requestID: 'VARCHAR',
+            resources: 'STRUCT(accountId VARCHAR, "type" VARCHAR, ARN VARCHAR)[]',
+            eventID: 'VARCHAR', readOnly: 'VARCHAR', eventCategory: 'VARCHAR'})
+      - name: cloudtrail_management_events
+        description: CloudTrail の管理イベント（モデル呼び出し・設定変更。ローカルではデータイベントと同じファイルを参照する）
+        config: *cloudtrail_config

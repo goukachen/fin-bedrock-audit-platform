@@ -15,3 +15,11 @@ enable_password_auth_flow = true
 
 # 検証 Lambda 用 pyarrow レイヤー（東京リージョン arm64 版 AWS SDK for pandas マネージドレイヤーの ARN を AWS 公式ドキュメントから転記）
 validator_layer_arns = []
+
+# 監査ログ
+audit_log_retention_days = 30
+enable_cloudtrail        = true
+# アカウントに管理イベントを記録する証跡が既にある場合は、その配信先バケット名を指定する
+# （確認方法: aws cloudtrail describe-trails --query "trailList[].[Name,S3BucketName]"）
+# 未指定のまま適用すると管理イベントが二重に記録され、2 本目として課金される
+existing_management_trail_bucket = ""

@@ -390,6 +390,14 @@ data "aws_iam_policy_document" "chat" {
     ]
     resources = ["${var.athena_results_bucket_arn}/${var.athena_query_results_prefix}*"]
   }
+
+  # 監査イベントの書き込みのみ許可（証跡の参照・削除は不可。上書きはバケットポリシーで拒否）
+  statement {
+    sid       = "WriteAuditEvents"
+    effect    = "Allow"
+    actions   = ["s3:PutObject"]
+    resources = ["${var.audit_log_bucket_arn}/${var.audit_chat_events_prefix}*"]
+  }
 }
 
 resource "aws_iam_role_policy" "chat" {
@@ -433,6 +441,7 @@ resource "aws_lambda_function" "chat" {
       ALERT_TOPIC_ARN          = var.alerts_topic_arn
       ATHENA_WORKGROUP         = var.athena_workgroup_name
       ATHENA_DATABASE          = var.athena_database_name
+      AUDIT_LOG_BUCKET         = var.audit_log_bucket_id
     }
   }
 

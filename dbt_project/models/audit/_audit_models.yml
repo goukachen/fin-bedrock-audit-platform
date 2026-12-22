@@ -1,0 +1,237 @@
+version: 2
+
+models:
+  - name: stg_chat_audit_events
+    description: 会話 API の監査イベント（受信・完了を 1 行ずつ保持。会話本文は含まない）
+    columns:
+      - name: event_type
+        description: イベント種別（受信・完了）
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["request_received", "request_completed"]
+      - name: request_id
+        description: API Gateway のリクエスト ID
+        data_tests:
+          - not_null
+      - name: occurred_at_jst
+        description: 記録日時（JST）
+        data_tests:
+          - not_null
+      - name: user_sub
+        description: 利用者識別子（検証済み JWT クレーム sub）
+        data_tests:
+          - not_null
+      - name: partition_date
+        description: 受信日（JST。完了イベントも受信日とする）
+        data_tests:
+          - not_null
+
+  - name: stg_cloudtrail_events
+    description: CloudTrail イベント（重複配信を除去し、分析に必要な列を抽出したもの）
+    columns:
+      - name: event_id
+        description: イベントの一意識別子
+        data_tests:
+          - not_null
+          - unique
+      - name: occurred_at_jst
+        description: 発生日時（JST）
+        data_tests:
+          - not_null
+      - name: actor_role_name
+        description: 引き受けた IAM ロール名（IAM ユーザーなどロール以外の場合は NULL）
+      - name: invoked_by
+        description: 利用者に代わって操作した AWS サービス（Athena など。直接の操作は NULL）
+
+  - name: mart_ai_audit_requests
+    description: >-
+      会話 API の利用証跡（1 リクエスト 1 行）。誰が、いつ、どの監査データを照会したか、
+      Guardrail が何を理由に遮断したかを追跡する。会話本文・照会結果は含まない。
+    columns:
+      - name: request_id
+        description: API Gateway のリクエスト ID
+        data_tests:
+          - not_null
+          - unique
+      - name: user_sub
+        description: 利用者識別子（氏名との対応は Cognito で確認する）
+      - name: received_at_jst
+        description: 受信日時（JST）
+      - name: completed_at_jst
+        description: 完了日時（JST、未完了の場合は NULL）
+      - name: outcome
+        description: 結果区分（未完了の場合は NULL）
+        data_tests:
+          - accepted_values:
+              arguments:
+                values:
+                  - answered
+                  - blocked_input
+                  - blocked_output
+                  - history_returned
+                  - invalid_request
+                  - unavailable
+                  - error
+      - name: blocked_categories
+        description: Guardrail による遮断の検知種別
+      - name: tool_calls
+        description: 照会ツールの実行記録（引数・結果状態・件数・Athena の実行 ID）
+      - name: is_blocked
+        description: Guardrail により遮断された要求（遮断後の通知処理などで異常終了し、結果区分が error となった要求を含む）
+      - name: is_incomplete
+        description: 完了イベントが記録されていない要求（タイムアウト・異常終了・記録失敗。集計時点で処理中の要求も含む）
+        data_tests:
+          - not_null
+      - name: partition_date
+        description: 受信日（JST）
+
+  - name: mart_ai_usage_daily
+    description: 会話 API の日次利用状況（受信日 × 利用者）
+    columns:
+      - name: partition_date
+        description: 受信日（JST）
+        data_tests:
+          - not_null
+      - name: user_sub
+        description: 利用者識別子
+        data_tests:
+          - not_null
+      - name: request_count
+        description: 要求数（履歴取得を含む）
+        data_tests:
+          - positive_value
+      - name: chat_request_count
+        description: 会話（POST /chat）の要求数
+      - name: blocked_count
+        description: Guardrail による遮断数
+      - name: blocked_rate
+        description: 会話の要求数に対する遮断率（会話の要求がない日は NULL）
+      - name: incomplete_count
+        description: 未完了の要求数
+      - name: failed_count
+        description: 接続不可・想定外のエラーとなった要求数
+      - name: tool_call_count
+        description: 照会ツールの呼び出し回数（成功以外を含む）
+      - name: unsuccessful_tool_call_count
+        description: 拒否・失敗・時間超過となった照会ツールの呼び出し回数
+
+  - name: mart_direct_access_events
+    description: >-
+      会話 API を経由しない、モデル・機密データ・会話履歴・監査ログへの操作、および統制設定の変更の一覧。
+      dbt・Terraform による正当な管理操作も含まれるため、不正の確定ではなく確認対象の一覧として扱う。
+    columns:
+      - name: event_id
+        description: CloudTrail イベントの一意識別子
+        data_tests:
+          - not_null
+          - unique
+      - name: access_category
+        description: 操作の分類（対象を特定できないデータイベントは unclassified_data_access とし、除外しない）
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - model_invocation
+                  - sensitive_object_access
+                  - chat_history_access
+                  - audit_log_access
+                  - control_change
+                  - unclassified_data_access
+      - name: actor_arn
+        description: 操作の主体
+      - name: target
+        description: 操作の対象（モデル ID、バケット名とキー、ロール名など。特定できない場合は NULL）
+      - name: is_via_athena
+        description: >-
+          Athena が照会の過程で行った操作。監査用モデルの構築・テストでも大量に発生するため、日常の確認では
+          audit_log_access かつ真の行を除いて参照し、監査ログの閲覧を調査する場合は含めて参照する
+        data_tests:
+          - not_null
+      - name: is_failed
+        description: アクセス拒否などにより失敗した操作
+        data_tests:
+          - not_null
+
+unit_tests:
+  - name: direct_access_excludes_only_expected_operations
+    description: 正規の処理のみを除外し、同じロールによる想定外の操作は残すことを検証する
+    model: mart_direct_access_events
+    given:
+      - input: ref('stg_cloudtrail_events')
+        rows:
+          - {event_id: chat_converse, event_category: Management, event_source: bedrock.amazonaws.com, event_name: Converse, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
+          - {event_id: chat_put, event_category: Data, event_source: s3.amazonaws.com, event_name: PutObject, target_bucket: fin-bedrock-audit-dev-audit-logs-x, target_key: chat_events/a.json, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
+          - {event_id: chat_invoke_model, event_category: Management, event_source: bedrock.amazonaws.com, event_name: InvokeModel, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
+          - {event_id: chat_put_denied, event_category: Data, event_source: s3.amazonaws.com, event_name: PutObject, target_bucket: fin-bedrock-audit-dev-audit-logs-x, target_key: chat_events/a.json, error_code: AccessDenied, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
+          - {event_id: chat_put_results, event_category: Data, event_source: s3.amazonaws.com, event_name: PutObject, target_bucket: fin-bedrock-audit-dev-audit-logs-x, target_key: athena-results/a, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
+          - {event_id: chat_put_no_bucket, event_category: Data, event_source: s3.amazonaws.com, event_name: PutObject, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
+          - {event_id: user_no_bucket, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject}
+          - {event_id: user_access_point, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject, target_bucket: access-point-alias, resource_arns: "arn:aws:s3:::fin-bedrock-audit-dev-raw-x/a.csv"}
+          - {event_id: validator_no_bucket, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject, resource_arns: "arn:aws:s3:::fin-bedrock-audit-dev-raw-x/a.csv", actor_role_name: fin-bedrock-audit-dev-validator-role}
+          - {event_id: chat_get, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject, target_bucket: fin-bedrock-audit-dev-audit-logs-x, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
+          - {event_id: chat_raw, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject, target_bucket: fin-bedrock-audit-dev-raw-x, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
+          - {event_id: chat_scan, event_category: Data, event_source: dynamodb.amazonaws.com, event_name: Scan, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
+          - {event_id: chat_query, event_category: Data, event_source: dynamodb.amazonaws.com, event_name: Query, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
+          - {event_id: validator_raw, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject, target_bucket: fin-bedrock-audit-dev-raw-x, actor_role_name: fin-bedrock-audit-dev-validator-role}
+          - {event_id: validator_quarantine_put, event_category: Data, event_source: s3.amazonaws.com, event_name: PutObject, target_bucket: fin-bedrock-audit-dev-quarantine-x, actor_role_name: fin-bedrock-audit-dev-validator-role}
+          - {event_id: validator_quarantine_get, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject, target_bucket: fin-bedrock-audit-dev-quarantine-x, actor_role_name: fin-bedrock-audit-dev-validator-role}
+          - {event_id: user_converse, event_category: Management, event_source: bedrock.amazonaws.com, event_name: Converse, actor_role_name: null}
+          - {event_id: user_query, event_category: Data, event_source: dynamodb.amazonaws.com, event_name: Query, actor_role_name: null}
+          - {event_id: user_stop, event_category: Management, event_source: cloudtrail.amazonaws.com, event_name: StopLogging, actor_role_name: null}
+          - {event_id: user_list, event_category: Management, event_source: s3.amazonaws.com, event_name: ListBuckets, actor_role_name: null}
+    expect:
+      rows:
+        - {event_id: chat_get, access_category: audit_log_access}
+        - {event_id: chat_invoke_model, access_category: model_invocation}
+        - {event_id: chat_put_denied, access_category: audit_log_access}
+        - {event_id: chat_put_results, access_category: audit_log_access}
+        - {event_id: chat_put_no_bucket, access_category: unclassified_data_access}
+        - {event_id: user_no_bucket, access_category: unclassified_data_access}
+        - {event_id: user_access_point, access_category: sensitive_object_access}
+        - {event_id: validator_no_bucket, access_category: sensitive_object_access}
+        - {event_id: chat_raw, access_category: sensitive_object_access}
+        - {event_id: chat_scan, access_category: chat_history_access}
+        - {event_id: validator_quarantine_get, access_category: sensitive_object_access}
+        - {event_id: user_converse, access_category: model_invocation}
+        - {event_id: user_query, access_category: chat_history_access}
+        - {event_id: user_stop, access_category: control_change}
+
+  - name: direct_access_flags_athena_operations
+    description: Athena 経由の操作を区別し、一覧から除外しないことを検証する
+    model: mart_direct_access_events
+    given:
+      - input: ref('stg_cloudtrail_events')
+        rows:
+          - {event_id: athena_audit_read, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject, target_bucket: fin-bedrock-audit-dev-audit-logs-x, target_key: chat_events/a.json, invoked_by: athena.amazonaws.com}
+          - {event_id: athena_raw_read, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject, target_bucket: fin-bedrock-audit-dev-raw-x, target_key: a.csv, invoked_by: athena.amazonaws.com}
+          - {event_id: other_service_read, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject, target_bucket: fin-bedrock-audit-dev-audit-logs-x, target_key: chat_events/a.json, invoked_by: AWS Internal}
+          - {event_id: direct_read, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject, target_bucket: fin-bedrock-audit-dev-audit-logs-x, target_key: chat_events/a.json, invoked_by: null}
+    expect:
+      rows:
+        - {event_id: athena_audit_read, access_category: audit_log_access, is_via_athena: true}
+        - {event_id: athena_raw_read, access_category: sensitive_object_access, is_via_athena: true}
+        - {event_id: other_service_read, access_category: audit_log_access, is_via_athena: false}
+        - {event_id: direct_read, access_category: audit_log_access, is_via_athena: false}
+
+  - name: audit_requests_flag_incomplete
+    description: 完了イベントがない要求を未完了とし、遮断後に異常終了した要求を遮断として扱うことを検証する
+    model: mart_ai_audit_requests
+    given:
+      - input: ref('stg_chat_audit_events')
+        rows:
+          - {request_id: r1, event_type: request_received, partition_date: 2026-12-07}
+          - {request_id: r1, event_type: request_completed, partition_date: 2026-12-07, outcome: blocked_input}
+          - {request_id: r2, event_type: request_received, partition_date: 2026-12-07}
+          - {request_id: r3, event_type: request_received, partition_date: 2026-12-07}
+          - {request_id: r3, event_type: request_completed, partition_date: 2026-12-07, outcome: error, blocked_categories: "['MISCONDUCT']"}
+          - {request_id: r4, event_type: request_received, partition_date: 2026-12-07}
+          - {request_id: r4, event_type: request_completed, partition_date: 2026-12-07, outcome: error, blocked_categories: "[]"}
+    expect:
+      rows:
+        - {request_id: r1, outcome: blocked_input, is_blocked: true, is_incomplete: false}
+        - {request_id: r2, outcome: null, is_blocked: false, is_incomplete: true}
+        - {request_id: r3, outcome: error, is_blocked: true, is_incomplete: false}
+        - {request_id: r4, outcome: error, is_blocked: false, is_incomplete: false}
