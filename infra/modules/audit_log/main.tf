@@ -41,6 +41,10 @@ locals {
     }
   }
 
+  # 照会のたびに日数 × リージョン数の S3 LIST が発生するため、射影の範囲をログの保持日数に合わせる
+  # （ライフサイクルによる削除の遅れを考慮し、2 日の余裕を持たせる）
+  partition_projection_range = "NOW-${var.retention_days + 2}DAYS,NOW+1DAYS"
+
   common_tags = merge(
     {
       Project     = var.project_name
@@ -372,7 +376,7 @@ resource "aws_glue_catalog_table" "chat_events" {
     "projection.enabled"          = "true"
     "projection.dt.type"          = "date"
     "projection.dt.format"        = "yyyy-MM-dd"
-    "projection.dt.range"         = "${var.partition_projection_start_date},NOW+1DAYS"
+    "projection.dt.range"         = local.partition_projection_range
     "projection.dt.interval"      = "1"
     "projection.dt.interval.unit" = "DAYS"
     "storage.location.template"   = "s3://${aws_s3_bucket.audit.id}/${local.chat_events_prefix}dt=$${dt}/"
@@ -445,7 +449,7 @@ resource "aws_glue_catalog_table" "cloudtrail" {
     "projection.region.values"    = join(",", each.value.regions)
     "projection.dt.type"          = "date"
     "projection.dt.format"        = "yyyy/MM/dd"
-    "projection.dt.range"         = "${replace(var.partition_projection_start_date, "-", "/")},NOW+1DAYS"
+    "projection.dt.range"         = local.partition_projection_range
     "projection.dt.interval"      = "1"
     "projection.dt.interval.unit" = "DAYS"
     "storage.location.template"   = "${each.value.location}$${region}/$${dt}/"

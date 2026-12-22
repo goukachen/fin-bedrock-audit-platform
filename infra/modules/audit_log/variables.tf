@@ -74,17 +74,6 @@ variable "bytes_scanned_cutoff_per_query" {
   }
 }
 
-variable "partition_projection_start_date" {
-  description = "日付パーティション射影の開始日（yyyy-MM-dd 形式、終了日は UTC 基準の翌日）"
-  type        = string
-  default     = "2026-12-01"
-
-  validation {
-    condition     = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", var.partition_projection_start_date))
-    error_message = "partition_projection_start_date は yyyy-MM-dd 形式で指定してください。"
-  }
-}
-
 variable "tags" {
   description = "全監査ログリソースへ付与する追加共通タグ"
   type        = map(string)
