@@ -63,8 +63,8 @@ variable "partition_projection_lookback_days" {
   default     = 90
 
   validation {
-    condition     = var.partition_projection_lookback_days >= 1 && floor(var.partition_projection_lookback_days) == var.partition_projection_lookback_days
-    error_message = "partition_projection_lookback_days は 1 以上の整数を指定してください。"
+    condition     = var.partition_projection_lookback_days >= 1 && var.partition_projection_lookback_days <= 366 && floor(var.partition_projection_lookback_days) == var.partition_projection_lookback_days
+    error_message = "partition_projection_lookback_days は 1〜366 の整数を指定してください（日数分の S3 LIST が照会のたびに発生するため上限を設けています）。"
   }
 }
 

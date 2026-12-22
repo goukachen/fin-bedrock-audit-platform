@@ -43,6 +43,7 @@ locals {
 
   # 照会のたびに日数 × リージョン数の S3 LIST が発生するため、射影の範囲をログの保持日数に合わせる
   # （ライフサイクルによる削除の遅れを考慮し、2 日の余裕を持たせる）
+  # NOW に続く「-」は減算を表し、日付の区切り文字ではない。このため dt の形式（yyyy-MM-dd・yyyy/MM/dd）によらず共用できる
   partition_projection_range = "NOW-${var.retention_days + 2}DAYS,NOW+1DAYS"
 
   common_tags = merge(

@@ -14,7 +14,7 @@ variable "retention_days" {
   default     = 30
 
   validation {
-    condition     = var.retention_days >= 1
+    condition     = var.retention_days >= 1 && floor(var.retention_days) == var.retention_days
     error_message = "retention_days は 1 以上の整数を指定してください。"
   }
 }

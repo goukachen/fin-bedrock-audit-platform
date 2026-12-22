@@ -121,7 +121,7 @@
 | `quarantine_bucket_id` | `string` | （必須） | `module.storage.quarantine_bucket_id` | 隔離 CSV が格納される quarantine S3 バケット名 |
 | `quarantine_prefix` | `string` | `"quarantine"` | 既定値 | quarantine バケット内の隔離 CSV 格納プレフィックス（検証 Lambda の出力キー quarantine/dt=YYYY-MM-DD/ に対応） |
 | `transactions_prefix` | `string` | `"transactions"` | 既定値 | processed バケット内の取引 Parquet 格納プレフィックス（Phase 2 Lambda の出力キー transactions/dt=YYYY-MM-DD/ に対応） |
-| `partition_projection_lookback_days` | `number` | `90` | 既定値 | dt パーティション射影の対象日数（UTC 基準の当日から遡る日数、終了日は翌日）。日数分の S3 LIST が照会のたびに発生するため、データの保持範囲に合わせて最小限とする ※入力値検証あり |
+| `partition_projection_lookback_days` | `number` | `90` | 既定値 | dt パーティション射影の対象日数（UTC 基準の当日から遡る日数、終了日は翌日）。日数分の S3 LIST が照会のたびに発生するため、データの保持範囲に合わせて最小限とする ※入力値検証あり（1〜366 の整数） |
 | `bytes_scanned_cutoff_per_query` | `number` | `104857600` | 既定値 | Athena の 1 クエリあたりスキャン量上限（バイト、既定値 100 MiB・AWS 仕様上の下限は 10 MB） ※入力値検証あり |
 | `query_results_expiration_days` | `number` | `7` | 既定値 | Athena クエリ結果を自動削除するまでの保持日数 ※入力値検証あり |
 | `dbt_layer_names` | `list(string)` | `["staging", "marts", "audit_marts"]` | 既定値 | dbt-athena が出力先として使用する層名の一覧（層ごとに Glue データベース `<project>_<env>_<層名>` を作成） ※入力値検証あり |
