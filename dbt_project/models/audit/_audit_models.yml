@@ -144,6 +144,12 @@ models:
         description: 操作の主体
       - name: target
         description: 操作の対象（モデル ID、バケット名とキー、ロール名など。特定できない場合は NULL）
+      - name: is_via_athena
+        description: >-
+          Athena が照会の過程で行った操作。監査用モデルの構築・テストでも大量に発生するため、日常の確認では
+          audit_log_access かつ真の行を除いて参照し、監査ログの閲覧を調査する場合は含めて参照する
+        data_tests:
+          - not_null
       - name: is_failed
         description: アクセス拒否などにより失敗した操作
         data_tests:
@@ -192,6 +198,23 @@ unit_tests:
         - {event_id: user_converse, access_category: model_invocation}
         - {event_id: user_query, access_category: chat_history_access}
         - {event_id: user_stop, access_category: control_change}
+
+  - name: direct_access_flags_athena_operations
+    description: Athena 経由の操作を区別し、一覧から除外しないことを検証する
+    model: mart_direct_access_events
+    given:
+      - input: ref('stg_cloudtrail_events')
+        rows:
+          - {event_id: athena_audit_read, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject, target_bucket: fin-bedrock-audit-dev-audit-logs-x, target_key: chat_events/a.json, invoked_by: athena.amazonaws.com}
+          - {event_id: athena_raw_read, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject, target_bucket: fin-bedrock-audit-dev-raw-x, target_key: a.csv, invoked_by: athena.amazonaws.com}
+          - {event_id: other_service_read, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject, target_bucket: fin-bedrock-audit-dev-audit-logs-x, target_key: chat_events/a.json, invoked_by: AWS Internal}
+          - {event_id: direct_read, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject, target_bucket: fin-bedrock-audit-dev-audit-logs-x, target_key: chat_events/a.json, invoked_by: null}
+    expect:
+      rows:
+        - {event_id: athena_audit_read, access_category: audit_log_access, is_via_athena: true}
+        - {event_id: athena_raw_read, access_category: sensitive_object_access, is_via_athena: true}
+        - {event_id: other_service_read, access_category: audit_log_access, is_via_athena: false}
+        - {event_id: direct_read, access_category: audit_log_access, is_via_athena: false}
 
   - name: audit_requests_flag_incomplete
     description: 完了イベントがない要求を未完了とし、遮断後に異常終了した要求を遮断として扱うことを検証する

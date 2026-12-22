@@ -107,7 +107,7 @@ flowchart TB
 | `analytics` | Glue データベース・テーブル（パーティション射影）、dbt 出力用 Glue データベース、Athena クエリ結果バケット、Athena Workgroup | `storage` |
 | `chat_history` | DynamoDB テーブル（オンデマンド・TTL） | なし |
 | `auth` | Cognito ユーザープール、アプリクライアント | なし |
-| `audit_log`（AWS 未反映） | 監査ログバケット、CloudTrail 証跡、監査ログの Glue テーブル、監査専用 Athena Workgroup | `storage`・`analytics`・`chat_history` |
+| `audit_log` | 監査ログバケット、CloudTrail 証跡、監査ログの Glue テーブル、監査専用 Athena Workgroup | `storage`・`analytics`・`chat_history` |
 | `compute` | Lambda 2 関数、IAM ロール・インラインポリシー、Lambda 用セキュリティグループ、S3 イベント通知 | `network`・`storage`・`analytics`・`chat_history`・`bedrock`・`monitoring`・`audit_log` |
 | `api` | HTTP API、JWT オーソライザー、ルート、`$default` ステージ、Lambda 呼び出し許可 | `compute`・`auth`・`monitoring` |
 
@@ -337,7 +337,7 @@ sequenceDiagram
 | processed | `fin-bedrock-audit-dev-processed-<AWS_ACCOUNT_ID>` | `transactions/dt=YYYY-MM-DD/<元ファイル名>.parquet` | 30 日 |
 | quarantine | `fin-bedrock-audit-dev-quarantine-<AWS_ACCOUNT_ID>` | `quarantine/dt=YYYY-MM-DD/<元ファイル名>_quarantine.csv` | 30 日 |
 | Athena クエリ結果 | `fin-bedrock-audit-dev-athena-results-<AWS_ACCOUNT_ID>` | `query-results/`（Workgroup 既定の出力先）、`dbt/<スキーマ>/<テーブル>/`（dbt-athena のテーブルデータ） | `query-results/` 7 日、`dbt/` 30 日 |
-| 監査ログ（AWS 未反映） | `fin-bedrock-audit-dev-audit-logs-<AWS_ACCOUNT_ID>` | `chat_events/dt=YYYY-MM-DD/<request_id>_<received\|completed>.json`（監査イベント）、`cloudtrail/AWSLogs/...`（CloudTrail）、`athena-results/`（監査専用 Workgroup の出力先） | 30 日 |
+| 監査ログ | `fin-bedrock-audit-dev-audit-logs-<AWS_ACCOUNT_ID>` | `chat_events/dt=YYYY-MM-DD/<request_id>_<received\|completed>.json`（監査イベント）、`cloudtrail/AWSLogs/...`（CloudTrail）、`athena-results/`（監査専用 Workgroup の出力先） | 30 日 |
 
 バケット名のグローバル一意性を確保するため、末尾に AWS アカウント ID を付与する（本書ではマスキングして表記）。
 
@@ -412,9 +412,9 @@ flowchart LR
 | `stg_cloudtrail_events` ※ | CloudTrail イベント（重複配信を除去） | `event_name`、`actor_arn`、`actor_role_name`、`target_bucket`、`target_key`、`target_model_id`、`target_name`、`resource_arns` |
 | `mart_ai_audit_requests` ※ | リクエスト | `user_sub`、`outcome`、`blocked_categories`、`tool_calls`、`is_blocked`、`is_incomplete` |
 | `mart_ai_usage_daily` ※ | 受信日 × 利用者 | 要求数、遮断数、遮断率、未完了数、ツール別の照会回数、トークン数 |
-| `mart_direct_access_events` ※ | CloudTrail イベント | `access_category`（モデル呼び出し・機密データ・会話履歴・監査ログ・統制設定の変更・未分類）、`actor_arn`、`target`、`is_failed` |
+| `mart_direct_access_events` ※ | CloudTrail イベント | `access_category`（モデル呼び出し・機密データ・会話履歴・監査ログ・統制設定の変更・未分類）、`actor_arn`、`target`、`is_via_athena`（Athena が照会の過程で行った操作）、`is_failed` |
 
-※ 監査ログのモデル（Phase 10、`models/audit/`）。ローカルの模擬ログで検証済みで、Athena では未構築。監査用 mart は会話 API から読み取れない専用の出力先に構築する。
+※ 監査ログのモデル（Phase 10、`models/audit/`）。ローカルの模擬ログと dev 環境の Athena で検証済み。監査用 mart は会話 API から読み取れない専用の出力先に構築する。
 
 **リスクフラグの判定規則**（閾値は `dbt_project.yml` の vars で管理）
 
@@ -441,7 +441,7 @@ flowchart LR
 
 **要確認件数のベースライン予測**：直前 7 取込日の要確認取引件数の平均を予測値、標本標準偏差を通常の変動幅とする。直前の履歴が 3 日以上あり、|実績 − 予測値| が標準偏差の 2 倍を超える日（標準偏差 0 の場合は偏差が 0 以外の日）を異常日とする。当日を含む直近 7 取込日の平均を翌取込日の予測値とする。
 
-**データテスト**：`not_null`、`unique`、`accepted_values`、独自テスト `positive_value`、件数突合テスト `assert_daily_row_count_reconciliation`（取込日ごとに「取込件数 = 正常件数 + 隔離件数」を検査）、JST 変換の回帰テスト `assert_jst_wall_clock_preserved`、隔離理由別集計の一意性テスト `assert_quarantine_reason_summary_unique`・日付単位の整合性テスト `assert_quarantine_reason_covers_all`、口座リスクスコアの整合性テスト `assert_account_risk_score_consistent`（範囲・配点合計・区分・重複）・件数整合性テスト `assert_account_risk_scores_cover_all_transactions`、予測値の再計算による整合性テスト `assert_daily_risk_forecast_consistent` の 43 件に、監査ログ用の 24 件（受信・完了イベントの突合 `assert_audit_events_reconciled`、受信のない完了イベントの検出 `assert_no_orphan_completed_events`、日次集計の整合性 `assert_ai_usage_matches_requests` を含む）を加えた計 67 件。このほか、直接アクセスの除外条件と未完了の判定を dbt の単体テスト 2 件（ローカルのみ）で検証する。
+**データテスト**：`not_null`、`unique`、`accepted_values`、独自テスト `positive_value`、件数突合テスト `assert_daily_row_count_reconciliation`（取込日ごとに「取込件数 = 正常件数 + 隔離件数」を検査）、JST 変換の回帰テスト `assert_jst_wall_clock_preserved`、隔離理由別集計の一意性テスト `assert_quarantine_reason_summary_unique`・日付単位の整合性テスト `assert_quarantine_reason_covers_all`、口座リスクスコアの整合性テスト `assert_account_risk_score_consistent`（範囲・配点合計・区分・重複）・件数整合性テスト `assert_account_risk_scores_cover_all_transactions`、予測値の再計算による整合性テスト `assert_daily_risk_forecast_consistent` の 43 件に、監査ログ用の 25 件（受信・完了イベントの突合 `assert_audit_events_reconciled`、受信のない完了イベントの検出 `assert_no_orphan_completed_events`、日次集計の要求数・ツール照会回数の整合性 `assert_ai_usage_matches_requests` を含む）を加えた計 68 件。このほか、直接アクセスの除外条件、Athena 経由の操作の区別、未完了の判定を dbt の単体テスト 3 件（ローカルのみ）で検証する。
 
 ---
 
@@ -469,10 +469,10 @@ flowchart LR
 | ロール | 許可内容 |
 | :--- | :--- |
 | 検証 Lambda | raw バケットの `GetObject`、processed バケットの `GetObject`・`PutObject`・`ListBucket`（出力済みファイルの存在確認による冪等性チェック）、quarantine バケットの `PutObject`、自関数のロググループへの書き込み、VPC 内 ENI 操作 |
-| 会話 API Lambda | 会話履歴テーブルの `PutItem`・`Query`、推論プロファイル ARN および当該プロファイル経由に限定した基盤モデル ARN への `InvokeModel`、2 つの Guardrail と Guardrail プロファイル ARN への `ApplyGuardrail`、アラートトピックへの `Publish`、自関数のロググループへの書き込み、VPC 内 ENI 操作、照会ツール用にスキャン量上限付きワークグループへの `StartQueryExecution`・`GetQueryExecution`・`GetQueryResults`・`StopQueryExecution`、marts 層の Glue カタログ・データベース・参照対象 5 テーブルへの `GetDatabase`・`GetTable`・`GetPartitions`、Athena 結果バケットの `GetBucketLocation`・プレフィックス条件付き `ListBucket`・`dbt/` 配下の `GetObject`・`query-results/` 配下の読み書き、監査ログバケットの `chat_events/` 配下への `PutObject`（AWS 未反映） |
+| 会話 API Lambda | 会話履歴テーブルの `PutItem`・`Query`、推論プロファイル ARN および当該プロファイル経由に限定した基盤モデル ARN への `InvokeModel`、2 つの Guardrail と Guardrail プロファイル ARN への `ApplyGuardrail`、アラートトピックへの `Publish`、自関数のロググループへの書き込み、VPC 内 ENI 操作、照会ツール用にスキャン量上限付きワークグループへの `StartQueryExecution`・`GetQueryExecution`・`GetQueryResults`・`StopQueryExecution`、marts 層の Glue カタログ・データベース・参照対象 5 テーブルへの `GetDatabase`・`GetTable`・`GetPartitions`、Athena 結果バケットの `GetBucketLocation`・プレフィックス条件付き `ListBucket`・`dbt/` 配下の `GetObject`・`query-results/` 配下の読み書き、監査ログバケットの `chat_events/` 配下への `PutObject` |
 
 - すべてのポリシーで対象リソースの ARN を明示し、ワイルドカード `*` による権限付与を行わない（AWS 仕様上リソース指定ができない ENI 操作を除く）。
-- 監査ログバケットのポリシーで、`chat_events/` への条件なしの書き込み（`If-None-Match` ヘッダーなし）を全主体に対して拒否し、記録済みの監査イベントの上書きを防止する。CloudTrail の配信は `aws:SourceArn` で本システムの証跡に限定する（AWS 未反映）。
+- 監査ログバケットのポリシーで、`chat_events/` への条件なしの書き込み（`If-None-Match` ヘッダーなし）を全主体に対して拒否し、記録済みの監査イベントの上書きを防止する。CloudTrail の配信は `aws:SourceArn` で本システムの証跡に限定する。
 - 推論プロファイルのルーティング先基盤モデル ARN は data source から動的に取得するため、モデル切替時に IAM の修正は不要。
 - セキュリティグループ・IAM ロールの `description` は AWS 仕様により ASCII のみ受け付けるため英語で記載し、日本語の説明は Terraform コメントに記載する。
 
@@ -562,7 +562,7 @@ flowchart LR
 | S3・Glue Data Catalog | 保存量・リクエスト従量 | 模擬データ規模ではごく少額 |
 | Athena | スキャン量従量 | スキャン上限とパーティション射影により少額 |
 | Bedrock（モデル・Guardrails） | トークン・テキスト単位の従量 | 少量の手動検証のみ。スロットリングで急増を抑止 |
-| CloudTrail（データイベント、AWS 未反映） | イベント数従量（10 万件あたり $0.10）＋ログの S3 書き込み | 月額 $0.05 未満の見込み。管理イベントは既存の証跡を参照し、2 本目としての課金を避ける |
+| CloudTrail（データイベント） | イベント数従量（10 万件あたり $0.10）＋ログの S3 書き込み | 監査用 mart を構築しない場合は月額 $0.05 未満。毎日 1 回構築する場合は、Athena・S3 リクエストを含めて月額 $0.2 程度。管理イベントは既存の証跡を参照し、2 本目としての課金を避ける |
 | Cognito | 月間アクティブユーザー従量 | 検証用の少数ユーザーのみ |
 | CloudWatch Logs | 取込量・保存量 | 3 日保持のため少額 |
 | AWS Budgets | 少数の予算アラートは無料の範囲内（最新条件は公式ページで確認） | なし |
@@ -684,5 +684,5 @@ flowchart LR
 | リモートバックエンド・OIDC | S3 バックエンド（state ロック付き）へ移行し、GitHub OIDC による plan の自動実行を導入する |
 | SNS トピックの分割 | Guardrail アラートを AWS 管理キーで暗号化したトピックへ分離し、AWS-0095 の除外範囲を費用通知のみに縮小する |
 | 本番相当環境 | S3 バージョニング・Object Lock、DynamoDB PITR、VPC フローログ、Cognito・DynamoDB の削除保護を有効化した環境を追加する |
-| 生成 AI 監査ログ（Phase 10・会話 API の記録処理・Terraform 定義・dbt モデルは実装済み、AWS 未反映） | 会話 API の利用者・照会ツール・遮断理由を、本文を含まない監査イベントとして S3 に記録し、CloudTrail で会話 API を経由しない直接アクセスを検知する。詳細は [Phase 10 設計](design/specs/2026-12-22-phase10-ai-audit-log-design.md) を参照 |
+| 生成 AI 監査ログ（Phase 10・会話 API の記録処理・Terraform 定義・dbt モデルを実装し、dev 環境で検証済み） | 会話 API の利用者・照会ツール・遮断理由を、本文を含まない監査イベントとして S3 に記録し、CloudTrail で会話 API を経由しない直接アクセスを検知する。詳細は [Phase 10 設計](design/specs/2026-12-22-phase10-ai-audit-log-design.md) を参照 |
 | Guardrail の評価運用 | 誤遮断事例を評価セットとして蓄積し、定義変更時に自動で回帰確認する |

@@ -78,6 +78,9 @@ select
     actor_arn,
     actor_role_name,
     invoked_by,
+    -- Athena が照会の過程で行う S3 への操作は件数が多いため、一覧で絞り込めるよう区別する。
+    -- Athena 経由の監査ログの閲覧も確認対象であるため、行は除外しない
+    coalesce(invoked_by, '') = 'athena.amazonaws.com' as is_via_athena,
     source_ip_address,
     user_agent,
     coalesce(

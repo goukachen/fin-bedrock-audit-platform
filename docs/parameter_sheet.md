@@ -276,7 +276,7 @@
 | AWS Budgets | `fin-bedrock-audit-dev-monthly-budget` |
 | CloudWatch Log Group | `/aws/lambda/fin-bedrock-audit-dev-validator`、`/aws/lambda/fin-bedrock-audit-dev-chat-api`、`/aws/apigateway/fin-bedrock-audit-dev-chat-api` |
 
-※ Phase 10 で定義したリソース。dev 環境へは未反映（10D で反映予定）。
+※ Phase 10 で追加したリソース。
 
 全リソースにはプロバイダーの `default_tags` により `Project`・`Environment`・`ManagedBy = Terraform` タグを付与する。
 
@@ -308,7 +308,7 @@ Terraform（compute モジュール）が設定する。値は他モジュール
 | `ALERT_TOPIC_ARN` | `alerts_topic_arn` | 遮断アラートの送信先 SNS トピック ARN |
 | `ATHENA_WORKGROUP` | `athena_workgroup_name` | 照会ツールの実行先 Athena ワークグループ（`fin-bedrock-audit-dev-workgroup`） |
 | `ATHENA_DATABASE` | `athena_database_name` | 照会ツールの参照先 Glue データベース（`fin_bedrock_audit_dev_marts`） |
-| `AUDIT_LOG_BUCKET` | `audit_log_bucket_id` | 監査イベントの記録先バケット（Phase 10、dev 環境へは未反映） |
+| `AUDIT_LOG_BUCKET` | `audit_log_bucket_id` | 監査イベントの記録先バケット（Phase 10） |
 
 `ATHENA_WORKGROUP`・`ATHENA_DATABASE` 以外は必須であり、未設定の場合は起動時に例外を送出する。`ATHENA_WORKGROUP`・`ATHENA_DATABASE` はいずれかが未設定の場合、照会ツールを提供せず従来どおりの応答のみを行う。
 
