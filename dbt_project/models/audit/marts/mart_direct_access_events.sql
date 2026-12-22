@@ -96,8 +96,10 @@ where access_category is not null
       role_name = '{{ chat_role }}' and (
           (access_category = 'model_invocation' and event_name = 'Converse')
           or (access_category = 'chat_history_access' and event_name in ('Query', 'PutItem'))
+          -- 失敗した書き込みは、記録済みの監査イベントを上書きしようとした可能性があるため除外しない
           or (
               access_category = 'audit_log_access'
+              and error_code is null
               and event_name = 'PutObject'
               and object_key like 'chat_events/%'
           )

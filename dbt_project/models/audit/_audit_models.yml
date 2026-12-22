@@ -159,6 +159,7 @@ unit_tests:
           - {event_id: chat_converse, event_category: Management, event_source: bedrock.amazonaws.com, event_name: Converse, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
           - {event_id: chat_put, event_category: Data, event_source: s3.amazonaws.com, event_name: PutObject, target_bucket: fin-bedrock-audit-dev-audit-logs-x, target_key: chat_events/a.json, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
           - {event_id: chat_invoke_model, event_category: Management, event_source: bedrock.amazonaws.com, event_name: InvokeModel, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
+          - {event_id: chat_put_denied, event_category: Data, event_source: s3.amazonaws.com, event_name: PutObject, target_bucket: fin-bedrock-audit-dev-audit-logs-x, target_key: chat_events/a.json, error_code: AccessDenied, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
           - {event_id: chat_put_results, event_category: Data, event_source: s3.amazonaws.com, event_name: PutObject, target_bucket: fin-bedrock-audit-dev-audit-logs-x, target_key: athena-results/a, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
           - {event_id: chat_put_no_bucket, event_category: Data, event_source: s3.amazonaws.com, event_name: PutObject, actor_role_name: fin-bedrock-audit-dev-chat-api-role}
           - {event_id: user_no_bucket, event_category: Data, event_source: s3.amazonaws.com, event_name: GetObject}
@@ -179,6 +180,7 @@ unit_tests:
       rows:
         - {event_id: chat_get, access_category: audit_log_access}
         - {event_id: chat_invoke_model, access_category: model_invocation}
+        - {event_id: chat_put_denied, access_category: audit_log_access}
         - {event_id: chat_put_results, access_category: audit_log_access}
         - {event_id: chat_put_no_bucket, access_category: unclassified_data_access}
         - {event_id: user_no_bucket, access_category: unclassified_data_access}
