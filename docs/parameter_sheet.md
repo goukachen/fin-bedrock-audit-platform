@@ -121,7 +121,7 @@
 | `quarantine_bucket_id` | `string` | （必須） | `module.storage.quarantine_bucket_id` | 隔離 CSV が格納される quarantine S3 バケット名 |
 | `quarantine_prefix` | `string` | `"quarantine"` | 既定値 | quarantine バケット内の隔離 CSV 格納プレフィックス（検証 Lambda の出力キー quarantine/dt=YYYY-MM-DD/ に対応） |
 | `transactions_prefix` | `string` | `"transactions"` | 既定値 | processed バケット内の取引 Parquet 格納プレフィックス（Phase 2 Lambda の出力キー transactions/dt=YYYY-MM-DD/ に対応） |
-| `partition_projection_start_date` | `string` | `"2024-01-01"` | 既定値 | dt パーティション射影の開始日（yyyy-MM-dd 形式、終了日は UTC 基準の翌日） ※入力値検証あり |
+| `partition_projection_lookback_days` | `number` | `90` | 既定値 | dt パーティション射影の対象日数（UTC 基準の当日から遡る日数、終了日は翌日）。日数分の S3 LIST が照会のたびに発生するため、データの保持範囲に合わせて最小限とする ※入力値検証あり（1〜366 の整数） |
 | `bytes_scanned_cutoff_per_query` | `number` | `104857600` | 既定値 | Athena の 1 クエリあたりスキャン量上限（バイト、既定値 100 MiB・AWS 仕様上の下限は 10 MB） ※入力値検証あり |
 | `query_results_expiration_days` | `number` | `7` | 既定値 | Athena クエリ結果を自動削除するまでの保持日数 ※入力値検証あり |
 | `dbt_layer_names` | `list(string)` | `["staging", "marts", "audit_marts"]` | 既定値 | dbt-athena が出力先として使用する層名の一覧（層ごとに Glue データベース `<project>_<env>_<層名>` を作成） ※入力値検証あり |
@@ -241,7 +241,6 @@
 | `chat_table_arn` | `string` | （必須） | `module.chat_history.table_arn` | 項目単位のアクセスを CloudTrail で記録する会話履歴 DynamoDB テーブル ARN |
 | `glue_database_name` | `string` | （必須） | `module.analytics.glue_database_name` | 監査イベント・CloudTrail ログの Glue テーブルを作成するデータベース名 |
 | `bytes_scanned_cutoff_per_query` | `number` | `104857600` | `module.analytics.bytes_scanned_cutoff_per_query` | 監査用 Athena ワークグループの 1 クエリあたりスキャン量上限（バイト） ※入力値検証あり |
-| `partition_projection_start_date` | `string` | `"2026-12-01"` | 既定値 | 日付パーティション射影の開始日（yyyy-MM-dd 形式、終了日は UTC 基準の翌日） ※入力値検証あり |
 | `tags` | `map(string)` | `{}` | 既定値 | 全監査ログリソースへ付与する追加共通タグ |
 
 ---
@@ -376,7 +375,7 @@ HTTP の待機時間は 35 秒（会話 API の Lambda タイムアウト 29 秒
 | `risk_level_high_min` | `60` | リスク区分 high の下限点数 |
 | `risk_level_medium_min` | `30` | リスク区分 medium の下限点数（未満は low） |
 | `audit_resource_prefix` | `"fin-bedrock-audit-dev"` | 監査ログの分析対象とするリソース名の接頭辞（`<project_name>-<environment>`）。dev 以外の環境では `--vars` で指定し、`DBT_ATHENA_SCHEMA`・`DBT_ATHENA_AUDIT_WORKGROUP`・`DBT_ATHENA_AUDIT_BUCKET` も対象環境の値に設定する。`athena_audit` では、監査ログバケット名と一致しない場合に構築が失敗する |
-| `cloudtrail_lookback_days` | `30` | Athena で参照する CloudTrail ログの日数（監査ログバケットの保持期間に合わせる） |
+| `cloudtrail_lookback_days` | `30` | Athena で参照する CloudTrail ログの日数（監査ログバケットの保持期間に合わせる。Glue テーブルの射影範囲は `retention_days`＋2 日のため、これを超える値を指定しても参照範囲は広がらない） |
 
 ### 6.1 dbt 接続・実行設定
 

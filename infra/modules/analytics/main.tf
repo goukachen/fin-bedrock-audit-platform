@@ -10,6 +10,10 @@ locals {
   quarantine_s3_uri   = "s3://${var.quarantine_bucket_id}/${var.quarantine_prefix}/"
   raw_s3_uri          = "s3://${var.raw_bucket_id}/"
 
+  # 照会のたびに射影範囲の日数分の S3 LIST が発生するため、開始日を固定せず直近の日数に限定する
+  # 射影上限の NOW は UTC 基準のため、JST 0〜9 時に取り込んだ当日分も参照できるよう翌日まで許容する
+  partition_projection_range = "NOW-${var.partition_projection_lookback_days}DAYS,NOW+1DAYS"
+
   # dbt-athena の出力先（層ごとの Glue データベース名の接頭辞と、テーブルデータの S3 プレフィックス）
   dbt_database_prefix = replace("${var.project_name}_${var.environment}", "-", "_")
   dbt_data_prefix     = "dbt/"
@@ -61,8 +65,7 @@ resource "aws_glue_catalog_table" "transactions" {
     "projection.dt.type"   = "date"
     "projection.dt.format" = "yyyy-MM-dd"
     # 日付として解釈できない dt=unknown パーティションは射影対象外となり、集計から自動除外される
-    # 射影上限の NOW は UTC 基準のため、JST 0〜9 時に取り込んだ当日分も参照できるよう翌日まで許容する
-    "projection.dt.range"         = "${var.partition_projection_start_date},NOW+1DAYS"
+    "projection.dt.range"         = local.partition_projection_range
     "projection.dt.interval"      = "1"
     "projection.dt.interval.unit" = "DAYS"
     "storage.location.template"   = "${local.transactions_s3_uri}dt=$${dt}/"
@@ -148,8 +151,7 @@ resource "aws_glue_catalog_table" "quarantine" {
     "projection.dt.type"     = "date"
     "projection.dt.format"   = "yyyy-MM-dd"
     # 日付として解釈できない dt=unknown パーティションは射影対象外（取込元側との件数突合で不整合として検知される）
-    # 射影上限の NOW は UTC 基準のため、JST 0〜9 時に取り込んだ当日分も参照できるよう翌日まで許容する
-    "projection.dt.range"         = "${var.partition_projection_start_date},NOW+1DAYS"
+    "projection.dt.range"         = local.partition_projection_range
     "projection.dt.interval"      = "1"
     "projection.dt.interval.unit" = "DAYS"
     "storage.location.template"   = "${local.quarantine_s3_uri}dt=$${dt}/"

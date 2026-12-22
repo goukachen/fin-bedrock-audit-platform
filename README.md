@@ -404,7 +404,7 @@ uv run --python 3.12 --group dbt --group athena python scripts/run_dbt.py --skip
 ```
 
 - 実行結果は Athena コンソール（ワークグループ `fin-bedrock-audit-dev-workgroup`）で `fin_bedrock_audit_dev_marts.mart_daily_compliance_summary` などを参照して確認できます。
-- 1 回の `dbt build` は約 30 クエリ・スキャン量数 KB で、費用は 1 セント未満です。
+- 1 回の `dbt build` は約 30 クエリ・スキャン量数 KB で、費用は S3 リクエストを含めて約 1 セントです（試算）。S3 LIST は射影範囲の日数に比例して増えるため、`partition_projection_lookback_days` を必要以上に大きくしないでください。
 - dbt の出力データは 30 日で自動削除されます。削除後もテーブル定義は残るため、再度参照する場合は `dbt build --target athena` で再生成してください。
 
 安全な削除手順（ENI 解放待ち、S3 バケットの強制削除の扱いなど）は [基本設計書「運用設計」](docs/basic_design.md#9-運用設計) に記載しています。

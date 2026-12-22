@@ -14,7 +14,7 @@ variable "retention_days" {
   default     = 30
 
   validation {
-    condition     = var.retention_days >= 1
+    condition     = var.retention_days >= 1 && floor(var.retention_days) == var.retention_days
     error_message = "retention_days は 1 以上の整数を指定してください。"
   }
 }
@@ -71,17 +71,6 @@ variable "bytes_scanned_cutoff_per_query" {
   validation {
     condition     = var.bytes_scanned_cutoff_per_query >= 10000000 && var.bytes_scanned_cutoff_per_query <= 1073741824
     error_message = "bytes_scanned_cutoff_per_query は 10000000（10 MB）以上 1073741824（1 GiB）以下で指定してください。"
-  }
-}
-
-variable "partition_projection_start_date" {
-  description = "日付パーティション射影の開始日（yyyy-MM-dd 形式、終了日は UTC 基準の翌日）"
-  type        = string
-  default     = "2026-12-01"
-
-  validation {
-    condition     = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", var.partition_projection_start_date))
-    error_message = "partition_projection_start_date は yyyy-MM-dd 形式で指定してください。"
   }
 }
 

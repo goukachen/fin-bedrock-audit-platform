@@ -220,7 +220,7 @@ Guardrail による遮断は業務上の正常系として `200`・`"blocked": t
 
 | 項目 | 設計 |
 | :--- | :--- |
-| Glue テーブル | `<prefix>_lakehouse` データベースに 3 テーブルを定義する。`transactions`（processed の Parquet）と `quarantine_transactions`（quarantine の隔離 CSV、OpenCSVSerde）はパーティション `dt` を持ち、パーティション射影（開始日 2024-01-01〜UTC 基準の翌日。UTC の `NOW` を上限とすると JST 0〜9 時に取り込んだ当日分が参照できないため `NOW+1DAYS` とする）によりクローラー・`MSCK REPAIR` を不要とする。`raw_transactions`（raw の取込元 CSV、パーティションなし）は件数突合の起点として参照する |
+| Glue テーブル | `<prefix>_lakehouse` データベースに 3 テーブルを定義する。`transactions`（processed の Parquet）と `quarantine_transactions`（quarantine の隔離 CSV、OpenCSVSerde）はパーティション `dt` を持ち、パーティション射影（直近 90 日〜UTC 基準の翌日。範囲内の日数分の S3 LIST が照会のたびに発生するため、開始日を固定せず直近の日数に限定する。UTC の `NOW` を上限とすると JST 0〜9 時に取り込んだ当日分が参照できないため `NOW+1DAYS` とする）によりクローラー・`MSCK REPAIR` を不要とする。`raw_transactions`（raw の取込元 CSV、パーティションなし）は件数突合の起点として参照する |
 | dbt 出力用データベース | `<prefix>_staging` / `<prefix>_marts` を Terraform で作成し、dbt-athena はテーブル・ビューの作成のみを行う。destroy 時はデータベースごと削除される |
 | Athena Workgroup | 1 クエリあたりスキャン量上限 100 MiB、クエリ結果は専用バケットの `query-results/` に SSE-S3 で保存し 7 日で削除、Workgroup 設定の上書きを禁止 |
 | dbt | target `local` は DuckDB アダプターでローカルデータレイク（`data/lake/`）を、target `athena` は dbt-athena で上記 Glue テーブルを参照する。staging はビュー、marts はテーブルとして作成し、Athena のテーブルデータは結果バケットの `dbt/` 配下に保存して 30 日で削除する |
@@ -560,9 +560,9 @@ flowchart LR
 | Interface Endpoint（3 サービス × 1 AZ：Bedrock Runtime・SNS・Athena） | 時間課金＋データ処理量 | 無効時はなし。有効時は約 $0.042／時（2 時間のデモで約 $0.1、データ処理量を含め約 $0.2 以内）。有効化したまま放置すると約 $31／月となり月額上限を大幅に超過するため、デモ時間内に限定する |
 | Lambda・API Gateway・DynamoDB・SNS | リクエスト従量 | 検証規模では無料利用枠内またはごく少額 |
 | S3・Glue Data Catalog | 保存量・リクエスト従量 | 模擬データ規模ではごく少額 |
-| Athena | スキャン量従量 | スキャン上限とパーティション射影により少額 |
+| Athena | スキャン量従量＋S3 リクエスト | スキャン量はスキャン上限とパーティション射影により少額。S3 LIST は「参照回数 × 射影範囲の日数」だけ発生するため、射影範囲を直近の日数に限定する（取引データの `dbt build` 1 回あたり約 1,400 件・$0.01 未満の試算） |
 | Bedrock（モデル・Guardrails） | トークン・テキスト単位の従量 | 少量の手動検証のみ。スロットリングで急増を抑止 |
-| CloudTrail（データイベント） | イベント数従量（10 万件あたり $0.10）＋ログの S3 書き込み | 監査用 mart を構築しない場合は月額 $0.05 未満。毎日 1 回構築する場合は、Athena・S3 リクエストを含めて月額 $0.2 程度。管理イベントは既存の証跡を参照し、2 本目としての課金を避ける |
+| CloudTrail（データイベント） | イベント数従量（10 万件あたり $0.10）＋ログの S3 書き込み | 監査用 mart を構築しない場合は月額 $0.05 未満。毎日 1 回構築する場合は、Athena・S3 リクエストを含めて月額 $0.5〜0.6 程度（1 回あたり約 $0.02 の試算）。管理イベントは既存の証跡を参照し、2 本目としての課金を避ける |
 | Cognito | 月間アクティブユーザー従量 | 検証用の少数ユーザーのみ |
 | CloudWatch Logs | 取込量・保存量 | 3 日保持のため少額 |
 | AWS Budgets | 少数の予算アラートは無料の範囲内（最新条件は公式ページで確認） | なし |
