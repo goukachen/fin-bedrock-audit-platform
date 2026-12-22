@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from datetime import date
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -23,6 +24,7 @@ from chat_api.assistant import (
     TOOL_ROUND_LIMIT_REPLY,
     TOOL_TIME_LIMIT_REPLY,
     Deadline,
+    build_system_prompt,
     generate_reply,
 )
 from chat_api.handler import AwsClients, ChatSettings, handle_request
@@ -330,6 +332,47 @@ def test_flagged_transactions_masks_account_and_never_selects_memo() -> None:
     assert payload["transactions"][0]["is_high_value"] is True
     assert payload["transactions"][0]["risk_flag_count"] == 2
     assert "1234567" not in json.dumps(payload, ensure_ascii=False)
+
+
+@pytest.mark.parametrize(
+    ("tool", "tool_input", "expected"),
+    [
+        (
+            TOOL_DAILY_SUMMARY,
+            {"date": "2026-12-08"},
+            ["該当した口座数", "重複して計上", "判定基準"],
+        ),
+        (
+            TOOL_FLAGGED_TRANSACTIONS,
+            {"date": "2026-12-08", "flag_type": "any"},
+            ["該当フラグ数の多い順", "判定基準"],
+        ),
+        (TOOL_QUARANTINE_REASONS, {"date": "2026-12-08"}, ["隔離件数と一致しない"]),
+    ],
+)
+def test_tool_results_explain_overlapping_counts_and_missing_criteria(
+    tool: str, tool_input: dict[str, Any], expected: list[str]
+) -> None:
+    """件数の重複計上と判定基準の非収録を、照会結果の説明文でモデルへ伝えることを確認する。"""
+    athena = _athena_mock(_result_set([("tx_id", "varchar")], [["TX-1"]]))
+
+    payload = _payload(_executor(athena).execute("tu-1", tool, tool_input, timeout_seconds=5))
+
+    assert all(phrase in payload["note"] for phrase in expected)
+
+
+def test_tool_system_prompt_forbids_summing_counts_and_guessing_criteria() -> None:
+    """理由別・種別件数の合算と、判定基準の推測による補足を禁止する指示を確認する。"""
+    with_tools = build_system_prompt(True, date(2026, 12, 22))[0]["text"]
+    without_tools = build_system_prompt(False, date(2026, 12, 22))[0]["text"]
+
+    assert "合計して隔離件数や要確認件数として説明せず" in with_tools
+    assert "頻回取引は取引件数ではなく口座数" in with_tools
+    assert "本システムのリスク種別・異常判定の基準" in with_tools
+    assert "一般的な値や推測で補足せず" in with_tools
+    # 基準の補足の禁止が、法令や一般的な監査観点の質問への回答拒否につながらないようにする
+    assert "法令や一般的な監査観点に関する質問には通常どおり回答し" in with_tools
+    assert "合計して隔離件数" not in without_tools
 
 
 def test_flagged_transactions_uses_default_limit() -> None:
@@ -888,6 +931,7 @@ def test_risk_forecast_returns_ascending_window_and_next_day() -> None:
     assert payload["next_day_forecast_flagged_count"] == pytest.approx(52.5)
     assert payload["days"][-1]["is_anomalous"] is False
     assert "移動平均" in payload["note"]
+    assert "異常判定の基準" in payload["note"]
 
 
 def test_risk_forecast_reports_not_found_when_date_missing() -> None:

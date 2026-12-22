@@ -291,8 +291,24 @@ NOT_INGESTED_MESSAGE = (
     "指定した取込日付の集計データは存在しません（未取込の日付の可能性があります）。"
     "該当口座や要確認取引が無いという意味ではありません。"
 )
+# 件数の取り違えと基準値の補足を防ぐため、モデルが値と併せて参照できるよう照会結果に付与する説明文
+_QUARANTINE_REASONS_NOTE = (
+    "1 件の取引が複数の理由に該当する場合は理由ごとに計上されるため、"
+    "理由別件数の合計は隔離件数と一致しないことがある。隔離件数は日次コンプライアンス集計で確認する。"
+)
+_FLAGGED_TRANSACTIONS_NOTE = (
+    "並び順は該当フラグ数の多い順、同数の場合は金額の大きい順。"
+    "各リスク種別の判定基準（閾値）は本結果に含まれない。"
+)
+_DAILY_SUMMARY_NOTE = (
+    "frequent_account_count は頻回取引に該当した口座数、その他のリスク種別は取引件数である。"
+    "1 件の取引が複数の種別に該当する場合は重複して計上されるため、"
+    "合計を要確認件数（flagged_count）として扱わない。"
+    "各リスク種別の判定基準（閾値）は本結果に含まれない。"
+)
 _FORECAST_NOTE = (
     "予測値は直前の取込日の移動平均による単純なベースラインであり、季節性や傾向は考慮しない。"
+    "異常判定の基準（閾値）は本結果に含まれない。"
 )
 
 _INTEGER_TYPES = frozenset({"tinyint", "smallint", "integer", "bigint"})
@@ -463,7 +479,14 @@ class AthenaToolExecutor:
             record.arguments = {"date": target_date}
             rows, _ = self._run_query(_SQL_DAILY_SUMMARY, [target_date], timeout_seconds, record)
             record.row_count = len(rows)
-            return {"date": target_date, "found": bool(rows), "summary": rows[0] if rows else None}
+            if not rows:
+                return {"date": target_date, "found": False, "summary": None}
+            return {
+                "date": target_date,
+                "found": True,
+                "summary": rows[0],
+                "note": _DAILY_SUMMARY_NOTE,
+            }
 
         if name == TOOL_FLAGGED_TRANSACTIONS:
             _reject_unknown_keys(tool_input, {"date", "flag_type", "limit"})
@@ -486,6 +509,7 @@ class AthenaToolExecutor:
                 "matched_count": matched,
                 "returned_count": len(rows),
                 "transactions": rows,
+                "note": _FLAGGED_TRANSACTIONS_NOTE,
             }
 
         if name == TOOL_QUARANTINE_REASONS:
@@ -496,7 +520,12 @@ class AthenaToolExecutor:
                 _SQL_QUARANTINE_REASONS, [target_date], timeout_seconds, record
             )
             record.row_count = len(rows)
-            return {"date": target_date, "reasons": rows, "truncated": truncated}
+            return {
+                "date": target_date,
+                "reasons": rows,
+                "truncated": truncated,
+                "note": _QUARANTINE_REASONS_NOTE,
+            }
 
         if name == TOOL_ACCOUNT_RISK_RANKING:
             _reject_unknown_keys(tool_input, {"date", "min_level", "limit"})

@@ -432,4 +432,5 @@ uv run --python 3.12 --group dbt --group athena python scripts/run_dbt.py --skip
 | :--- | :--- |
 | [`docs/basic_design.md`](docs/basic_design.md) | 基本設計書（システム概要・コンポーネント・データフロー・データモデル・セキュリティ・コスト・運用） |
 | [`docs/parameter_sheet.md`](docs/parameter_sheet.md) | パラメータシート（Terraform 変数・dbt 変数・CI 変数と dev 環境の設定値） |
+| [`docs/ai_answer_evaluation.md`](docs/ai_answer_evaluation.md) | 生成 AI 回答の評価セット（質問・参照値・判定基準） |
 | [`docs/handover.md`](docs/handover.md) | 引き継ぎ書・進捗管理表（フェーズ別の実装内容、実機検証結果、申し送り事項） |

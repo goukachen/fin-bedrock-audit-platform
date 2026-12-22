@@ -140,18 +140,22 @@ fin-bedrock-audit-platform/
 - [x] **10C**：模擬監査ログの生成（`scripts/generate_mock_audit_logs.py`、`build_local_lake.py` から自動実行）、監査用 dbt モデル 5 件（`models/audit/`）、データテスト 24 件・単体テスト 2 件を追加した。DuckDB で全件成功。Athena での実行は 10D で確認した
 - [x] **10D**：2026-12-22 に dev 環境へ apply し、受け入れ条件を検証した（結果は設計書 7.1 節）。Interface Endpoint は検証時のみ作成し、終了後に削除済み。検証で判明した `tool_calls` の展開方法の誤り（Athena のみで失敗）を修正し、`is_via_athena` 列とツール照会回数の突合テストを追加した（監査ログ系はデータテスト 25 件・単体テスト 3 件）
 
+### Phase 11（追加）｜`feat/phase11-answer-accuracy` `[実装済み・未検証]`
+Phase 9B で確認した回答表現の問題（理由別件数の合計を隔離件数とする説明、ツール結果に含まれない数値基準の補足）への対応。
+- [x] **11A**：システムプロンプトに、理由別・種別件数の合算と判定基準の補足を禁止する指示を追加した。照会ツールの結果にも、重複計上・頻回の単位（口座数）・並び順・基準の非収録を示す説明文（`note`）を追加した。評価用の質問 13 問と参照値を `docs/ai_answer_evaluation.md` に記録した
+- [ ] **11B**：dev 環境への反映と評価の実施
+
 ---
 
 ## 6. Next Step
 
-Phase 1〜8 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A：PR #9・#10、6A：PR #11、7：PR #13、8：PR #14）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。残作業は次のとおり。
+Phase 1〜10 はすべて main へマージ済み（4A：PR #7、4B：PR #8、5A：PR #9・#10、6A：PR #11、7：PR #13、8：PR #14、9：PR #15・#16、10：PR #21）で、main のブランチ保護（必須チェック `quality-gate` / `iac-scan`）を設定済み。残作業は次のとおり。
 
-1. Phase 9（既定モデルの Claude Haiku 4.5 への切替）は dev 環境で検証済みのため、`feat/phase9-haiku45-model` を PR で main へマージする。Claude Haiku 5.5 がアカウントで利用可能になった場合（AWS サポートへの問い合わせ等）は、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ変更して plan / apply する。
-2. ポートフォリオの公開終了時、または長期間利用しない場合は、`docs/basic_design.md` 9.5 節の手順で `terraform destroy` を実施する（実行前に変更内容・費用の確認と承認を得る）。
-3. 開発完了時に、`AGENTS.md` の「開発期間中の暫定例外」（`feat/*` ブランチへの確認なしプッシュ）を利用者が削除する。
-4. 改善候補（リモートバックエンド・GitHub OIDC、SNS トピックの分割、本番相当環境の追加）は `docs/basic_design.md` 10.2 節を参照。
-5. 次フェーズの改善候補として、Phase 9B で確認した回答表現の問題に対応する。システムプロンプトに「1 取引が複数の隔離理由に該当する場合があるため、理由別件数の合計を隔離件数として説明しない」「ツール結果に含まれない数値基準を補足しない」旨の指示を追加し、単体テストと dev 環境での再検証を行う。完了条件は、隔離理由別件数・要確認取引一覧を問う評価用の質問（各 5 件程度。質問文と期待する回答の要点を `docs/` 配下に記録する）で、理由別件数の合計を隔離件数とする説明と、ツール結果に含まれない数値基準の補足がいずれも 0 件であることとする。
-6. Phase 10（`feat/phase10-ai-audit-log`）を PR で main へマージする。次回 Interface Endpoint を有効化する際に、Phase 10 で実機未確認の照会ツール 2 種類（`get_quarantine_reason_summary`・`get_risk_forecast`）の応答と監査イベントを、上記 5 の再検証と併せて確認する。
+1. Phase 11（回答の正確性の改善）を dev 環境へ反映し、[`docs/ai_answer_evaluation.md`](ai_answer_evaluation.md) の評価を実施する（Lambda の更新と Interface Endpoint の一時有効化を伴うため、変更内容・費用の提示と承認を要する）。誤り A〜C がいずれも 0 件であることを完了条件とする。あわせて、Phase 10 で実機未確認の照会ツール 2 種類（`get_quarantine_reason_summary`・`get_risk_forecast`）の応答と監査イベントを確認する。
+2. Claude Haiku 5.5 がアカウントで利用可能になった場合（AWS サポートへの問い合わせ等）は、`bedrock_model_id` を `jp.anthropic.claude-haiku-5-5` へ変更して plan / apply する。
+3. ポートフォリオの公開終了時、または長期間利用しない場合は、`docs/basic_design.md` 9.5 節の手順で `terraform destroy` を実施する（実行前に変更内容・費用の確認と承認を得る）。
+4. 開発完了時に、`AGENTS.md` の「開発期間中の暫定例外」（`feat/*` ブランチへの確認なしプッシュ）を利用者が削除する。
+5. 改善候補（リモートバックエンド・GitHub OIDC、SNS トピックの分割、本番相当環境の追加）は `docs/basic_design.md` 10.2 節を参照。
 
 - **申し送り事項**：
   - 【監査イベント（Phase 10A）】会話 API Lambda は環境変数 `AUDIT_LOG_BUCKET` と、当該バケットの `chat_events/*` への `s3:PutObject` を必須とする。10A と 10B は必ず同時に apply すること（コードのみを反映すると、会話 API は全要求で `500` となる）。Lambda ランタイム同梱の boto3 は `PutObject` の `IfNoneMatch` に対応しており、検証した 24 要求では書き込みのタイムアウト（接続 0.5 秒・読取 1 秒）による `500` は発生しなかった。Lambda を直接呼び出して検証する場合は、`requestContext.requestId` を毎回変えるか省略すること（同一日に同じ値を再使用すると、上書き防止により `500` となる）。
