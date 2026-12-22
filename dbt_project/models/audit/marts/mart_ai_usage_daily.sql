@@ -39,7 +39,8 @@ tool_totals as (
         {% endfor %}
         count(*) filter (where t.status <> 'succeeded') as unsuccessful_tool_call_count
     from requests as r
-    cross join {{ unnest_tool_calls('r.tool_calls') }}
+    -- 構造体の配列は DuckDB・Athena とも構造体 1 列として展開される
+    cross join unnest(r.tool_calls) as x (t)
     group by r.partition_date, r.user_sub
 )
 

@@ -133,23 +133,6 @@
     json_extract_scalar({{ expr }}, '$.{{ key }}')
 {%- endmacro %}
 
-{#
-  照会ツールの実行記録（構造体の配列）を行へ展開し、t.name・t.status などで参照できるようにする。
-  Athena（Trino）の unnest は構造体の各項目を個別の列へ展開するのに対し、
-  DuckDB は構造体のまま 1 列として返すため、別名の付け方を切り替える。
-#}
-{% macro unnest_tool_calls(expr) -%}
-    {{ return(adapter.dispatch('unnest_tool_calls')(expr)) }}
-{%- endmacro %}
-
-{% macro default__unnest_tool_calls(expr) -%}
-    unnest({{ expr }}) as x (t)
-{%- endmacro %}
-
-{% macro athena__unnest_tool_calls(expr) -%}
-    unnest({{ expr }}) as t (name, arguments, status, row_count, query_execution_ids)
-{%- endmacro %}
-
 {# CloudTrail の配信日パーティションを直近の日数に限定する条件式（ローカルは全件を対象とする） #}
 {% macro recent_cloudtrail_partitions() -%}
     {{ return(adapter.dispatch('recent_cloudtrail_partitions')()) }}

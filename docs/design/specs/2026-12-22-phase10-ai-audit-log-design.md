@@ -202,7 +202,7 @@ dev 環境では管理者による削除を技術的には防止できない。�
 ```sql
 select r.user_sub, r.received_at_jst, t.arguments."date" as target_date, t.row_count
 from mart_ai_audit_requests as r
-cross join unnest(r.tool_calls) as t (name, arguments, status, row_count, query_execution_ids)
+cross join unnest(r.tool_calls) as x (t)
 where r.partition_date = date '2026-12-21'
   and t.name = 'get_account_risk_ranking'
   and t.status = 'succeeded';
